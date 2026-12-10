@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Install LowOS
+Exec=sudo -E calamares
+Icon=system-software-install
+Terminal=false

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=LowOS Game Mode
+Comment=Sirf Android games, XFCE load nahi hota
+Exec=/usr/local/bin/lowos-game-session
+Type=Application

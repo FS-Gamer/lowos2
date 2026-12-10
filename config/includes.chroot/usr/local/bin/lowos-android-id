@@ -1,0 +1,5 @@
+#!/bin/bash
+# Google Play certification ke liye Android ID (Waydroid session chalna chahiye)
+ID=$(sudo waydroid shell -- sh -c "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime ANDROID_DATA=/data ANDROID_TZDATA_ROOT=/apex/com.android.tzdata ANDROID_I18N_ROOT=/apex/com.android.i18n sqlite3 /data/data/com.google.android.gsf/databases/gservices.db \"select * from main where name = 'android_id';\"" 2>/dev/null)
+echo "Android ID: ${ID:-(abhi nahi mila - Play Store ek baar khol ke 1-2 min baad dobara chalao)}"
+echo "Is ID ko yahan register karo: https://www.google.com/android/uncertified/  phir 10-20 min baad Play Store restart."

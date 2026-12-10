@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Run Windows Game (Game Mode)
+Exec=lowos-wine-game %f
+Type=Application
+NoDisplay=true
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-ms-dos-executable;

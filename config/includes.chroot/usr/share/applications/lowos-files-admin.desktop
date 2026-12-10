@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Files (Admin - no restrictions)
+Comment=Poora system, Android storage, har file - root access
+Exec=lowos-files-admin
+Icon=system-file-manager
+Type=Application
+Categories=System;FileManager;

@@ -1,0 +1,19 @@
+[Default Applications]
+application/x-lowos-package=lowos-pkg.desktop
+application/vnd.android.package-archive=lowos-run.desktop
+application/vnd.appimage=lowos-run.desktop
+application/x-iso9660-appimage=lowos-run.desktop
+application/x-ms-dos-executable=lowos-run.desktop
+application/x-msdownload=lowos-run.desktop
+application/x-msi=lowos-run.desktop
+application/vnd.debian.binary-package=lowos-deb.desktop
+application/x-deb=lowos-deb.desktop
+application/zip=xarchiver.desktop
+application/x-rar=xarchiver.desktop
+application/x-7z-compressed=xarchiver.desktop
+video/mp4=mpv.desktop
+video/x-matroska=mpv.desktop
+audio/mpeg=mpv.desktop
+text/html=google-chrome.desktop
+x-scheme-handler/http=google-chrome.desktop
+x-scheme-handler/https=google-chrome.desktop

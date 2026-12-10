@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Install .deb package
+Exec=lowos-deb-install %f
+Icon=system-software-install
+Type=Application
+NoDisplay=true
+MimeType=application/vnd.debian.binary-package;application/x-deb;

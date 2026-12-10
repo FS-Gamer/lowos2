@@ -1,0 +1,91 @@
+{
+ "package": "com.dts.freefiremax",
+ "elements": [
+  {
+   "type": "look",
+   "x": 0.72,
+   "y": 0.45,
+   "range": 0.2,
+   "sens_x": 0.0009,
+   "sens_y": 0.0016
+  },
+  {
+   "type": "wasd",
+   "x": 0.13,
+   "y": 0.72,
+   "radius": 0.09,
+   "keys": {
+    "up": "KEY_W",
+    "left": "KEY_A",
+    "down": "KEY_S",
+    "right": "KEY_D"
+   }
+  },
+  {
+   "type": "key",
+   "key": "BTN_LEFT",
+   "x": 0.87,
+   "y": 0.64
+  },
+  {
+   "type": "key",
+   "key": "BTN_RIGHT",
+   "x": 0.79,
+   "y": 0.45
+  },
+  {
+   "type": "key",
+   "key": "KEY_SPACE",
+   "x": 0.93,
+   "y": 0.8
+  },
+  {
+   "type": "key",
+   "key": "KEY_C",
+   "x": 0.8,
+   "y": 0.88
+  },
+  {
+   "type": "key",
+   "key": "KEY_R",
+   "x": 0.7,
+   "y": 0.82
+  },
+  {
+   "type": "key",
+   "key": "KEY_F",
+   "x": 0.6,
+   "y": 0.65
+  },
+  {
+   "type": "key",
+   "key": "KEY_G",
+   "x": 0.5,
+   "y": 0.12
+  },
+  {
+   "type": "key",
+   "key": "KEY_1",
+   "x": 0.4,
+   "y": 0.92
+  },
+  {
+   "type": "key",
+   "key": "KEY_2",
+   "x": 0.46,
+   "y": 0.92
+  },
+  {
+   "type": "key",
+   "key": "KEY_3",
+   "x": 0.52,
+   "y": 0.92
+  },
+  {
+   "type": "key",
+   "key": "KEY_TAB",
+   "x": 0.95,
+   "y": 0.1
+  }
+ ]
+}

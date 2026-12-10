@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""LowOS Keymap Editor: game ke screenshot pe buttons drag & drop karo (BlueStacks/MSI style)."""
+import sys, os, json
+import gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf
+import cairo
+from evdev import ecodes as ec
+
+PKG, SHOT, USERF, SYSF = sys.argv[1:5]
+COL = {"key": (.2, .6, 1), "wasd": (.2, .8, .4), "look": (1, .6, .1), "macro": (.8, .3, .9)}
+
+def kname(c):
+    n = ec.KEY.get(c) or ec.BTN.get(c)
+    return n[0] if isinstance(n, (list, tuple)) else n
+def short(n): return (n or "?").replace("KEY_", "").replace("BTN_", "")[:6]
+def clamp(v): return max(0.0, min(1.0, v))
+
+class Editor(Gtk.Window):
+    def __init__(s):
+        super().__init__(title="LowOS Keymapper - " + PKG); s.fullscreen()
+        s.pix = GdkPixbuf.Pixbuf.new_from_file(SHOT) if os.path.exists(SHOT) else None
+        s.cache = None; s.sel = None; s.drag = False; s.picking = False; s.pickval = None
+        s.els = s.load()
+        vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); s.add(vb)
+        bar = Gtk.Box(spacing=6); bar.set_margin_start(6); bar.set_margin_top(4); vb.pack_start(bar, False, False, 2)
+        for lbl, fn in [("+ Key", s.add_key), ("+ Mouse button", s.add_mouse), ("+ WASD", s.add_wasd),
+                        ("+ Mouse Look", s.add_look), ("+ Macro", s.add_macro), ("Delete", s.delete),
+                        ("Save", s.save), ("Cancel", lambda b: s.quit(1))]:
+            b = Gtk.Button(label=lbl); b.connect("clicked", fn); bar.pack_start(b, False, False, 0)
+        s.info = Gtk.Label(label="Drag = move | right-click/double-click = edit | scroll = size"); bar.pack_end(s.info, False, False, 10)
+        s.area = Gtk.DrawingArea(); vb.pack_start(s.area, True, True, 0)
+        s.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+                          Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.SCROLL_MASK)
+        s.area.connect("draw", s.on_draw); s.area.connect("button-press-event", s.on_press)
+        s.area.connect("button-release-event", lambda w, ev: setattr(s, "drag", False))
+        s.area.connect("motion-notify-event", s.on_motion); s.area.connect("scroll-event", s.on_scroll)
+        s.connect("key-press-event", s.on_key); s.connect("destroy", lambda *a: s.quit(1))
+    def load(s):
+        for f in (USERF, SYSF):
+            if os.path.exists(f):
+                try: return json.load(open(f)).get("elements", [])
+                except Exception: pass
+        return []
+    def quit(s, code):
+        sys.exit(code)
+    # ---- geometry
+    def rect(s):
+        a = s.area.get_allocation(); ar = (s.pix.get_width() / s.pix.get_height()) if s.pix else 16 / 9
+        if a.width / a.height > ar: h = a.height; w = h * ar
+        else: w = a.width; h = w / ar
+        return (a.width - w) / 2, (a.height - h) / 2, w, h
+    def text(s, cr, t, x, y, size=13):
+        cr.set_font_size(size); ex = cr.text_extents(t)
+        cr.move_to(x - ex.width / 2 - ex.x_bearing, y - ex.height / 2 - ex.y_bearing); cr.show_text(t)
+    def on_draw(s, w, cr):
+        ox, oy, W, H = s.rect(); cr.set_source_rgb(.07, .07, .09); cr.paint()
+        if s.pix:
+            if not s.cache or s.cache[0] != (int(W), int(H)):
+                s.cache = ((int(W), int(H)), s.pix.scale_simple(int(W), int(H), GdkPixbuf.InterpType.BILINEAR))
+            Gdk.cairo_set_source_pixbuf(cr, s.cache[1], ox, oy); cr.paint()
+        else:
+            cr.set_source_rgb(.18, .18, .22); cr.rectangle(ox, oy, W, H); cr.fill()
+            cr.set_source_rgb(.3, .3, .35)
+            for i in range(1, 10): cr.move_to(ox + W * i / 10, oy); cr.line_to(ox + W * i / 10, oy + H); cr.move_to(ox, oy + H * i / 10); cr.line_to(ox + W, oy + H * i / 10)
+            cr.stroke()
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        for i, e in enumerate(s.els):
+            px, py = ox + e["x"] * W, oy + e["y"] * H; t = e["type"]; r, g, b = COL.get(t, (1, 1, 1))
+            if t == "wasd":
+                R = e.get("radius", .09) * H; cr.set_source_rgba(r, g, b, .35); cr.arc(px, py, R, 0, 6.3); cr.fill()
+                cr.set_source_rgb(1, 1, 1); k = e.get("keys", {})
+                for nm, dx, dy in (("up", 0, -.6), ("left", -.6, 0), ("down", 0, .6), ("right", .6, 0)): s.text(cr, short(k.get(nm)), px + dx * R, py + dy * R, 15)
+            elif t == "look":
+                R = e.get("range", .2); cr.set_source_rgba(r, g, b, .22); cr.rectangle(px - R * W, py - R * H, 2 * R * W, 2 * R * H); cr.fill()
+                cr.set_source_rgba(r, g, b, .9); cr.arc(px, py, 22, 0, 6.3); cr.fill(); cr.set_source_rgb(0, 0, 0); s.text(cr, "LOOK", px, py, 11)
+            else:
+                cr.set_source_rgba(r, g, b, .65); cr.arc(px, py, 24, 0, 6.3); cr.fill(); cr.set_source_rgb(1, 1, 1)
+                s.text(cr, ("M:" if t == "macro" else "") + short(e.get("key")), px, py, 12)
+            if i == s.sel:
+                cr.set_source_rgb(1, 1, 0); cr.set_line_width(3); cr.arc(px, py, 28, 0, 6.3); cr.stroke()
+    def hit(s, x, y):
+        ox, oy, W, H = s.rect()
+        for i in reversed(range(len(s.els))):
+            e = s.els[i]; px, py = ox + e["x"] * W, oy + e["y"] * H
+            lim = e.get("radius", .09) * H if e["type"] == "wasd" else 30
+            if (x - px) ** 2 + (y - py) ** 2 <= lim * lim: return i
+        return None
+    # ---- events
+    def on_press(s, w, ev):
+        ox, oy, W, H = s.rect(); fx, fy = (ev.x - ox) / W, (ev.y - oy) / H
+        if s.picking:
+            if 0 <= fx <= 1 and 0 <= fy <= 1: s.pickval = (fx, fy); s.picking = False
+            return
+        i = s.hit(ev.x, ev.y)
+        if i is not None and (ev.button == 3 or ev.type == Gdk.EventType._2BUTTON_PRESS): s.sel = i; s.edit(i)
+        elif ev.button == 1: s.sel = i; s.drag = i is not None
+        s.area.queue_draw()
+    def on_motion(s, w, ev):
+        ox, oy, W, H = s.rect(); fx, fy = (ev.x - ox) / W, (ev.y - oy) / H
+        s.info.set_text("x=%.3f  y=%.3f" % (fx, fy))
+        if s.drag and s.sel is not None:
+            s.els[s.sel]["x"] = round(clamp(fx), 4); s.els[s.sel]["y"] = round(clamp(fy), 4); s.area.queue_draw()
+    def on_scroll(s, w, ev):
+        i = s.hit(ev.x, ev.y)
+        if i is None: return
+        e = s.els[i]; d = .005 if ev.direction == Gdk.ScrollDirection.UP else -.005
+        if e["type"] == "wasd": e["radius"] = round(max(.03, e.get("radius", .09) + d), 3)
+        elif e["type"] == "look": e["range"] = round(max(.05, e.get("range", .2) + d), 3)
+        s.area.queue_draw()
+    def on_key(s, w, ev):
+        if s.picking and ev.keyval == Gdk.KEY_Escape: s.picking = False; s.pickval = None
+    def pick_point(s, msg):
+        s.picking = True; s.pickval = None; s.info.set_text(msg)
+        s.area.get_window().set_cursor(Gdk.Cursor.new_from_name(Gdk.Display.get_default(), "crosshair"))
+        while s.picking: Gtk.main_iteration()
+        s.area.get_window().set_cursor(None); return s.pickval
+    # ---- dialogs
+    def capture(s, title, mouse=False):
+        d = Gtk.Dialog(title=title, transient_for=s, modal=True); d.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        lab = Gtk.Label(label=("Mouse ka button dabao..." if mouse else "Keyboard ki key dabao...")); lab.set_margin_top(20); lab.set_margin_bottom(20)
+        d.get_content_area().add(lab); res = [None]
+        def kp(w, ev):
+            if not mouse: res[0] = kname(ev.hardware_keycode - 8); d.response(Gtk.ResponseType.ACCEPT)
+            return True
+        def bp(w, ev):
+            if mouse: res[0] = {1: "BTN_LEFT", 2: "BTN_MIDDLE", 3: "BTN_RIGHT"}.get(ev.button); d.response(Gtk.ResponseType.ACCEPT)
+        d.add_events(Gdk.EventMask.BUTTON_PRESS_MASK); d.connect("key-press-event", kp); d.connect("button-press-event", bp)
+        d.show_all(); r = d.run(); d.destroy()
+        return res[0] if r == Gtk.ResponseType.ACCEPT else None
+    def edit(s, i):
+        e = s.els[i]; t = e["type"]
+        if t == "key":
+            k = s.capture("Nayi key", mouse=str(e.get("key", "")).startswith("BTN_"))
+            if k: e["key"] = k
+        elif t == "wasd": s.edit_wasd(e)
+        elif t == "look": s.edit_look(e)
+        elif t == "macro": s.edit_macro(e)
+        s.area.queue_draw()
+    def edit_wasd(s, e):
+        keys = {}
+        for nm in ("up", "left", "down", "right"):
+            k = s.capture("%s ki key dabao" % nm.upper())
+            if not k: return
+            keys[nm] = k
+        e["keys"] = keys
+    def edit_look(s, e):
+        d = Gtk.Dialog(title="Mouse Look", transient_for=s, modal=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL); d.add_button("OK", Gtk.ResponseType.OK)
+        g = Gtk.Grid(column_spacing=8, row_spacing=6, margin=10); d.get_content_area().add(g); sp = {}
+        for r, (nm, lbl, lo, hi, step, dig) in enumerate([("sens_x", "Sensitivity X", .0001, .01, .0001, 4),
+                ("sens_y", "Sensitivity Y", .0001, .01, .0001, 4), ("range", "Range", .05, .5, .01, 2)]):
+            g.attach(Gtk.Label(label=lbl), 0, r, 1, 1)
+            a = Gtk.SpinButton.new_with_range(lo, hi, step); a.set_digits(dig); a.set_value(e.get(nm, {"sens_x": .0009, "sens_y": .0016, "range": .2}[nm]))
+            g.attach(a, 1, r, 1, 1); sp[nm] = a
+        d.show_all()
+        if d.run() == Gtk.ResponseType.OK:
+            for nm, a in sp.items(): e[nm] = round(a.get_value(), 4)
+        d.destroy()
+    def edit_macro(s, e):
+        d = Gtk.Dialog(title="Macro", transient_for=s, modal=True)
+        d.add_button("Cancel", Gtk.ResponseType.CANCEL); d.add_button("OK", Gtk.ResponseType.OK)
+        box = d.get_content_area(); box.set_spacing(6); box.set_margin_start(10); box.set_margin_end(10)
+        tl = Gtk.Label(); box.add(tl)
+        def upd(): tl.set_text("Trigger key: " + short(e.get("key")))
+        upd()
+        tv = Gtk.TextView(); tv.get_buffer().set_text(e.get("script", ""))
+        sw = Gtk.ScrolledWindow(); sw.set_size_request(460, 200); sw.add(tv); box.add(sw)
+        hl = Gtk.Label(label="Commands:  tap X Y  |  hold X Y SEC  |  swipe X1 Y1 X2 Y2 [SEC]  |  wait SEC (ya 500ms)"); hl.set_line_wrap(True); box.add(hl)
+        row = Gtk.Box(spacing=6); box.add(row)
+        def trig(b):
+            k = s.capture("Macro trigger key")
+            if k: e["key"] = k; upd()
+        def tap(b):
+            d.hide(); v = s.pick_point("Jahan tap karwana hai wahan click karo (Esc = cancel)"); d.show()
+            if v: tv.get_buffer().insert_at_cursor("tap %.3f %.3f\n" % v)
+        def swipe(b):
+            d.hide(); a = s.pick_point("Swipe START point click karo"); c = s.pick_point("Swipe END point click karo") if a else None; d.show()
+            if a and c: tv.get_buffer().insert_at_cursor("swipe %.3f %.3f %.3f %.3f 0.3\n" % (a + c))
+        def mk_wait(sec): return lambda b: tv.get_buffer().insert_at_cursor("wait %s\n" % sec)
+        for lbl, fn in [("Trigger key...", trig), ("Tap (screen pe click)", tap), ("Swipe (2 click)", swipe),
+                        ("wait 0.5", mk_wait("0.5")), ("wait 1", mk_wait("1")), ("wait 2", mk_wait("2"))]:
+            b = Gtk.Button(label=lbl); b.connect("clicked", fn); row.pack_start(b, False, False, 0)
+        d.show_all()
+        if d.run() == Gtk.ResponseType.OK:
+            b = tv.get_buffer(); e["script"] = b.get_text(b.get_start_iter(), b.get_end_iter(), False)
+        d.destroy()
+    # ---- toolbar
+    def add_key(s, b):
+        k = s.capture("Key chuno")
+        if k: s.els.append({"type": "key", "key": k, "x": .5, "y": .5}); s.sel = len(s.els) - 1; s.area.queue_draw()
+    def add_mouse(s, b):
+        k = s.capture("Mouse button chuno", mouse=True)
+        if k: s.els.append({"type": "key", "key": k, "x": .5, "y": .5}); s.sel = len(s.els) - 1; s.area.queue_draw()
+    def add_wasd(s, b):
+        if any(e["type"] == "wasd" for e in s.els): s.info.set_text("WASD pehle se hai"); return
+        s.els.append({"type": "wasd", "x": .15, "y": .70, "radius": .09, "keys": {"up": "KEY_W", "left": "KEY_A", "down": "KEY_S", "right": "KEY_D"}})
+        s.sel = len(s.els) - 1; s.edit_wasd(s.els[-1]); s.area.queue_draw()
+    def add_look(s, b):
+        if any(e["type"] == "look" for e in s.els): s.info.set_text("Mouse Look pehle se hai"); return
+        s.els.append({"type": "look", "x": .72, "y": .45, "range": .2, "sens_x": .0009, "sens_y": .0016}); s.sel = len(s.els) - 1; s.area.queue_draw()
+    def add_macro(s, b):
+        e = {"type": "macro", "key": None, "x": .5, "y": .5, "script": ""}; s.els.append(e); s.sel = len(s.els) - 1; s.edit_macro(e)
+        if not e["key"]: s.els.pop(); s.sel = None
+        s.area.queue_draw()
+    def delete(s, b):
+        if s.sel is not None: s.els.pop(s.sel); s.sel = None; s.area.queue_draw()
+    def save(s, b):
+        os.makedirs(os.path.dirname(USERF), exist_ok=True)
+        json.dump({"package": PKG, "elements": s.els}, open(USERF, "w"), indent=1); s.quit(0)
+
+Editor().show_all(); Gtk.main()

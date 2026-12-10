@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=LowOS Install / Open
+Exec=lowos-run %f
+Type=Application
+NoDisplay=true
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.android.package-archive;application/vnd.appimage;application/x-iso9660-appimage;

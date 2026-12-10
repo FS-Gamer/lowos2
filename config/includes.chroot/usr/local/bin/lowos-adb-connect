@@ -1,0 +1,5 @@
+#!/bin/bash
+# Android (Waydroid) se ADB connect: sideload, logcat, scrcpy-style control
+IP=$(sudo waydroid shell -- ip -f inet addr show eth0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1)
+[ -n "$IP" ] || { echo "Android chal nahi raha (pehle Game Mode kholo)"; exit 1; }
+adb connect "$IP:5555"; adb devices

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Android Resolution (FPS boost)
+Exec=lowos-android-res
+Icon=video-display
+Type=Application
+Categories=System;

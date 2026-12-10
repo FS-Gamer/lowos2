@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Game Mode (Android)
+Exec=lowos-game-windowed
+Icon=applications-games
+Type=Application
+Categories=Game;

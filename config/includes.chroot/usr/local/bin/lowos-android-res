@@ -1,0 +1,5 @@
+#!/bin/bash
+# Android resolution kam karo => zyada FPS (Intel HD graphics ke liye zaroori)
+C=$(zenity --list --title="Android Resolution (kam = zyada FPS)" --column="Size" 1280x720 960x540 854x480 640x360 --height=300) || exit 0
+waydroid prop set persist.waydroid.width "${C%x*}"; waydroid prop set persist.waydroid.height "${C#*x}"
+zenity --info --text="Set: $C\nAndroid dobara start karo (Game Mode band karke phir kholo)."

@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+"""LowOS Settings: Windows + Mobile (Android) ki saari settings ek app mein.
+   lowos-settings [wifi|display|sound|power|datetime|keyboard|look|storage|wine|android|gamemode|updates|about]"""
+import os, re, sys, subprocess, threading
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+HOME = os.path.expanduser("~")
+CONF = HOME + "/.config/lowos"
+GM_CONF = CONF + "/gamemode.conf"
+DISPLAY_SH = CONF + "/display.sh"
+WIN = None
+
+# ---------------------------------------------------------------- helpers
+def sh(cmd, timeout=25):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", "%s nahi mila" % cmd[0]
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout (%s)" % cmd[0]
+
+def launch(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except FileNotFoundError:
+        msg("%s nahi mila" % cmd[0], Gtk.MessageType.ERROR)
+
+def term(script):
+    launch(["xfce4-terminal", "--hold", "-x", "sh", "-c", script])
+
+def bg(fn, cb=None):
+    def run():
+        try: res = fn()
+        except Exception as ex: res = ex
+        if cb: GLib.idle_add(lambda: (cb(res), False)[1])
+    threading.Thread(target=run, daemon=True).start()
+
+def msg(text, kind=Gtk.MessageType.INFO):
+    d = Gtk.MessageDialog(transient_for=WIN, modal=True, message_type=kind, buttons=Gtk.ButtonsType.OK, text=text)
+    d.run(); d.destroy()
+
+def confirm(text):
+    d = Gtk.MessageDialog(transient_for=WIN, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO, text=text)
+    r = d.run(); d.destroy(); return r == Gtk.ResponseType.YES
+
+def text_dialog(title, text):
+    d = Gtk.Dialog(title=title, transient_for=WIN, modal=True); d.add_button("Close", Gtk.ResponseType.CLOSE)
+    d.set_default_size(640, 380); tv = Gtk.TextView(); tv.set_editable(False); tv.set_monospace(True); tv.get_buffer().set_text(text)
+    sc = Gtk.ScrolledWindow(); sc.add(tv); d.get_content_area().pack_start(sc, True, True, 0); d.show_all(); d.run(); d.destroy()
+
+def pick_file(title, patterns):
+    d = Gtk.FileChooserDialog(title=title, transient_for=WIN, action=Gtk.FileChooserAction.OPEN)
+    d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Open", Gtk.ResponseType.OK)
+    f = Gtk.FileFilter(); f.set_name(", ".join(patterns))
+    for p in patterns: f.add_pattern(p); f.add_pattern(p.upper())
+    d.add_filter(f); d.set_current_folder(HOME)
+    path = d.get_filename() if d.run() == Gtk.ResponseType.OK else None
+    d.destroy(); return path
+
+def page_box(title, sub=None):
+    b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    for m in ("start", "end", "top", "bottom"): getattr(b, "set_margin_" + m)(18)
+    l = Gtk.Label(xalign=0); l.set_markup("<span size='x-large' weight='bold'>%s</span>" % GLib.markup_escape_text(title)); b.pack_start(l, False, False, 0)
+    if sub:
+        s = Gtk.Label(label=sub, xalign=0); s.set_line_wrap(True); b.pack_start(s, False, False, 0)
+    return b
+
+def lab(text="", sel=False):
+    l = Gtk.Label(label=text, xalign=0); l.set_line_wrap(True); l.set_selectable(sel); return l
+
+def hrow(label, *ws):
+    r = Gtk.Box(spacing=8)
+    if label:
+        t = Gtk.Label(label=label, xalign=0); t.set_size_request(220, -1); r.pack_start(t, False, False, 0)
+    for w in ws: r.pack_start(w, False, False, 0)
+    return r
+
+def button(label, fn):
+    b = Gtk.Button(label=label); b.connect("clicked", lambda *_: fn()); return b
+
+def make_switch(active, fn):
+    s = Gtk.Switch(); s.set_active(active); s.set_valign(Gtk.Align.CENTER)
+    s._hid = s.connect("notify::active", lambda w, _p: fn(w.get_active()))
+    def quiet(v):
+        s.handler_block(s._hid); s.set_active(bool(v)); s.handler_unblock(s._hid)
+    s.set_quiet = quiet; return s
+
+def make_combo(items, active=0):
+    c = Gtk.ComboBoxText()
+    for i in items: c.append_text(i)
+    if items: c.set_active(active)
+    return c
+
+def make_tree(cols, height=200):
+    st = Gtk.ListStore(*([str] * len(cols))); tv = Gtk.TreeView(model=st)
+    for i, t in enumerate(cols): tv.append_column(Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i))
+    sc = Gtk.ScrolledWindow(); sc.set_min_content_height(height); sc.add(tv)
+    return st, tv, sc
+
+def selected_row(tv):
+    m, it = tv.get_selection().get_selected()
+    return list(m[it]) if it else None
+
+def split_t(line):                       # nmcli -t output (escaped colons)
+    return [p.replace("\\:", ":").replace("\\\\", "\\") for p in re.split(r"(?<!\\):", line)]
+
+def persist(tag, line):                  # ~/.config/lowos/display.sh mein line (session start pe chalti hai)
+    os.makedirs(CONF, exist_ok=True)
+    old = open(DISPLAY_SH).read().splitlines() if os.path.exists(DISPLAY_SH) else ["#!/bin/sh"]
+    keep = [l for l in old if not l.endswith("# " + tag)]
+    keep.append("%s # %s" % (line, tag) if line else "")
+    open(DISPLAY_SH, "w").write("\n".join(l for l in keep if l is not None) + "\n"); os.chmod(DISPLAY_SH, 0o755)
+    rc = HOME + "/.xsessionrc"; hook = '[ -f "$HOME/.config/lowos/display.sh" ] && . "$HOME/.config/lowos/display.sh"'
+    cur = open(rc).read() if os.path.exists(rc) else ""
+    if hook not in cur: open(rc, "a").write(("\n" if cur and not cur.endswith("\n") else "") + hook + "\n")
+
+class Page:
+    once = False
+    def __init__(s): s.loaded = False; s.widget = s.build()
+    def build(s): return Gtk.Box()
+    def refresh(s): pass
+
+# ---------------------------------------------------------------- Wi-Fi
+class WifiPage(Page):
+    def build(s):
+        s.wdev = None
+        b = page_box("Wi-Fi & Network", "Apni Wi-Fi chuno aur connect karo.")
+        s.radio = make_switch(False, s.set_radio); s.status = lab("")
+        b.pack_start(hrow("Wi-Fi", s.radio, s.status), False, False, 0)
+        s.store, s.tv, sc = make_tree(["", "Network", "Signal %", "Security"], 230); b.pack_start(sc, True, True, 0)
+        bar = Gtk.Box(spacing=6)
+        for t, f in (("Rescan", lambda: s.reload(True)), ("Connect", s.connect), ("Disconnect", s.disconnect), ("Forget (saved hatao)", s.forget)):
+            bar.pack_start(button(t, f), False, False, 0)
+        b.pack_start(bar, False, False, 0)
+        b.pack_start(lab("Hidden ya manual network:"), False, False, 0)
+        s.h_ssid = Gtk.Entry(); s.h_ssid.set_placeholder_text("Network name (SSID)")
+        s.h_pw = Gtk.Entry(); s.h_pw.set_placeholder_text("Password"); s.h_pw.set_visibility(False)
+        b.pack_start(hrow("", s.h_ssid, s.h_pw, button("Connect", s.connect_hidden)), False, False, 0)
+        s.info = lab("", True); b.pack_start(s.info, False, False, 6)
+        b.pack_start(hrow("", button("Advanced network editor", lambda: launch(["nm-connection-editor"])),
+                          button("Wi-Fi hardware check", s.hw)), False, False, 0)
+        return b
+    def refresh(s): s.reload(False)
+    def reload(s, rescan):
+        s.status.set_text("Scan ho raha hai...")
+        bg(lambda: s.fetch(rescan), s.show)
+    def fetch(s, rescan):
+        d = {}
+        rc, out, err = sh(["nmcli", "radio", "wifi"]); d["err"] = err if rc else ""; d["radio"] = out.strip() == "enabled"
+        rc, out, _ = sh(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"]); d["devs"] = [split_t(l) for l in out.splitlines()] if rc == 0 else []
+        nets = {}
+        if d["radio"] and any(x[1] == "wifi" for x in d["devs"] if len(x) > 1):
+            rc, out, _ = sh(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes" if rescan else "auto"], timeout=40)
+            for l in out.splitlines():
+                p = split_t(l)
+                if len(p) < 4 or not p[1]: continue
+                sig = int(p[2]) if p[2].isdigit() else 0
+                if p[1] not in nets or p[0] == "*" or (nets[p[1]][0] != "*" and sig > int(nets[p[1]][2])): nets[p[1]] = (p[0], p[1], str(sig), p[3] or "--")
+        d["nets"] = sorted(nets.values(), key=lambda n: (n[0] != "*", -int(n[2])))
+        return d
+    def show(s, d):
+        if isinstance(d, Exception): s.status.set_text("Error: %s" % d); return
+        s.radio.set_quiet(d["radio"]); s.store.clear()
+        wifi = [x for x in d["devs"] if len(x) > 3 and x[1] == "wifi"]; s.wdev = wifi[0][0] if wifi else None
+        for n in d["nets"]: s.store.append(["✓" if n[0] == "*" else "", n[1], n[2], n[3]])
+        if d["err"]: s.status.set_text("NetworkManager chal nahi raha: " + d["err"])
+        elif not wifi: s.status.set_text("Wi-Fi adapter nahi mila. USB Wi-Fi dongle lagao ya 'Wi-Fi hardware check' dabao.")
+        elif not d["radio"]: s.status.set_text("Wi-Fi band hai - switch on karo.")
+        else:
+            cur = [n[1] for n in d["nets"] if n[0] == "*"]; s.status.set_text("Connected: " + cur[0] if cur else "Connected nahi")
+        s.info.set_text("\n".join("%s (%s): %s %s" % (x[0], x[1], x[2], x[3]) for x in d["devs"] if len(x) > 3 and x[1] in ("wifi", "ethernet")))
+    def set_radio(s, on):
+        sh(["nmcli", "radio", "wifi", "on" if on else "off"]); GLib.timeout_add_seconds(2, lambda: (s.reload(False), False)[1])
+    def ask_pw(s, ssid):
+        d = Gtk.Dialog(title="Wi-Fi password", transient_for=WIN, modal=True); d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Connect", Gtk.ResponseType.OK)
+        box = d.get_content_area(); box.set_spacing(8); box.set_margin_start(12); box.set_margin_end(12); box.set_margin_top(10)
+        box.add(lab("%s ka password:" % ssid)); e = Gtk.Entry(); e.set_visibility(False); e.set_activates_default(True); box.add(e)
+        c = Gtk.CheckButton(label="Password dikhao"); c.connect("toggled", lambda w: e.set_visibility(w.get_active())); box.add(c)
+        d.set_default_response(Gtk.ResponseType.OK); d.show_all()
+        pw = e.get_text() if d.run() == Gtk.ResponseType.OK else None; d.destroy(); return pw
+    def connect(s):
+        r = selected_row(s.tv)
+        if not r: msg("Pehle list se network chuno."); return
+        ssid, sec = r[1], r[3]
+        rc, out, _ = sh(["nmcli", "-t", "-f", "NAME", "connection", "show"])
+        saved = ssid in [x.replace("\\:", ":") for x in out.splitlines()]
+        if "802.1X" in sec and not saved: msg("Ye enterprise network hai. 'Advanced network editor' se set karo."); return
+        pw = None
+        if not saved and sec not in ("", "--"):
+            pw = s.ask_pw(ssid)
+            if pw is None: return
+        s.run_connect(ssid, saved, pw, False)
+    def connect_hidden(s):
+        ssid = s.h_ssid.get_text().strip()
+        if not ssid: msg("Network name likho."); return
+        s.run_connect(ssid, False, s.h_pw.get_text() or None, True)
+    def run_connect(s, ssid, saved, pw, hidden):
+        s.status.set_text("Connect ho raha hai: %s ..." % ssid)
+        def job():
+            if saved: return sh(["nmcli", "--wait", "30", "connection", "up", "id", ssid], timeout=45)
+            cmd = ["nmcli", "--wait", "30", "device", "wifi", "connect", ssid]
+            if pw: cmd += ["password", pw]
+            if hidden: cmd += ["hidden", "yes"]
+            r = sh(cmd, timeout=45)
+            if r[0] != 0: sh(["nmcli", "connection", "delete", "id", ssid])      # galat password wala adha profile hatao
+            return r
+        def done(r):
+            if isinstance(r, Exception): msg(str(r), Gtk.MessageType.ERROR)
+            elif r[0] != 0:
+                e = r[2] or r[1]
+                if "Secrets were required" in e or "password" in e.lower(): e = "Password galat hai ya nahi diya.\n\n" + e
+                elif "No network with SSID" in e: e = "Network nahi mila (door hai ya hidden hai).\n\n" + e
+                msg("Connect nahi hua:\n" + e, Gtk.MessageType.ERROR)
+            s.reload(False)
+        bg(job, done)
+    def disconnect(s):
+        if s.wdev: sh(["nmcli", "device", "disconnect", s.wdev])
+        s.reload(False)
+    def forget(s):
+        r = selected_row(s.tv)
+        if r and confirm("'%s' ka saved password hata dein?" % r[1]): sh(["nmcli", "connection", "delete", "id", r[1]]); s.reload(False)
+    def hw(s):
+        rc, out, _ = sh(["sh", "-c", "lspci -nn | grep -iE 'network|wireless|ethernet'; echo; lsusb; echo; rfkill list; echo; nmcli device"])
+        text_dialog("Network hardware", out or "Kuch nahi mila")
+
+# ---------------------------------------------------------------- Display
+def xr_parse(text):
+    outs = {}; cur = None
+    for l in text.splitlines():
+        m = re.match(r"^(\S+) (connected|disconnected)", l)
+        if m:
+            cur = m.group(1) if m.group(2) == "connected" else None
+            if cur: outs[cur] = {"modes": [], "current": None}
+            continue
+        if cur:
+            m = re.match(r"^\s+(\d+x\d+)\s+(.*)$", l)
+            if m:
+                for tok in m.group(2).split():
+                    rate = re.sub(r"[*+]", "", tok)
+                    if not re.match(r"^\d+(\.\d+)?$", rate): continue
+                    outs[cur]["modes"].append((m.group(1), rate))
+                    if "*" in tok: outs[cur]["current"] = (m.group(1), rate)
+    return outs
+
+class DisplayPage(Page):
+    def build(s):
+        s.b = page_box("Display", "Resolution aur refresh rate. Apply ke baad 10 second mein confirm karna hoga, warna purani setting wapas aa jayegi.")
+        s.area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8); s.b.pack_start(s.area, False, False, 0); return s.b
+    def refresh(s):
+        for c in s.area.get_children(): s.area.remove(c)
+        rc, out, err = sh(["xrandr", "--query"])
+        outs = xr_parse(out) if rc == 0 else {}
+        if not outs: s.area.add(lab("Display info nahi mili. " + err)); s.area.show_all(); return
+        for name, o in outs.items():
+            seen, items = set(), []
+            for m, r in o["modes"]:
+                if (m, r) not in seen: seen.add((m, r)); items.append((m, r))
+            labels = ["%s @ %s Hz" % mr for mr in items]
+            act = items.index(o["current"]) if o["current"] in items else 0
+            c = make_combo(labels, act)
+            s.area.add(hrow("Screen: " + name, c, button("Apply", lambda n=name, c=c, it=items, cur=o["current"]: s.apply(n, it[c.get_active()], cur))))
+        s.area.show_all()
+    def apply(s, name, mr, prev):
+        rc, _, err = sh(["xrandr", "--output", name, "--mode", mr[0], "--rate", mr[1]])
+        if rc: msg("Apply nahi hua: " + err, Gtk.MessageType.ERROR); return
+        d = Gtk.MessageDialog(transient_for=WIN, modal=True, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO,
+                              text="Screen theek dikh rahi hai? 10 second mein purani setting wapas aa jayegi.")
+        fired = [False]
+        def tick(): fired[0] = True; d.response(Gtk.ResponseType.NO); return False
+        tid = GLib.timeout_add_seconds(10, tick); r = d.run(); d.destroy()
+        if not fired[0]: GLib.source_remove(tid)
+        if r == Gtk.ResponseType.YES: persist("display-" + name, "xrandr --output %s --mode %s --rate %s" % (name, mr[0], mr[1]))
+        elif prev: sh(["xrandr", "--output", name, "--mode", prev[0], "--rate", prev[1]])
+
+# ---------------------------------------------------------------- Sound
+class SoundPage(Page):
+    def build(s):
+        s.upd = False
+        b = page_box("Sound", "Volume, speaker/mic chuno.")
+        s.out_c = Gtk.ComboBoxText(); s.in_c = Gtk.ComboBoxText()
+        s.out_v = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 1); s.out_v.set_size_request(260, -1)
+        s.in_v = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 1); s.in_v.set_size_request(260, -1)
+        s.out_m = make_switch(False, lambda v: sh(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if v else "0"]))
+        s.in_m = make_switch(False, lambda v: sh(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", "1" if v else "0"]))
+        s.out_v.connect("value-changed", lambda w: None if s.upd else sh(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "%d%%" % w.get_value()]))
+        s.in_v.connect("value-changed", lambda w: None if s.upd else sh(["pactl", "set-source-volume", "@DEFAULT_SOURCE@", "%d%%" % w.get_value()]))
+        s.out_c.connect("changed", lambda w: None if s.upd or not w.get_active_text() else sh(["pactl", "set-default-sink", s.out_names[w.get_active()]]))
+        s.in_c.connect("changed", lambda w: None if s.upd or not w.get_active_text() else sh(["pactl", "set-default-source", s.in_names[w.get_active()]]))
+        s.note = lab("")
+        for row in (hrow("Output (speaker)", s.out_c), hrow("Volume", s.out_v, lab("Mute"), s.out_m),
+                    hrow("Input (mic)", s.in_c), hrow("Mic volume", s.in_v, lab("Mute"), s.in_m), s.note,
+                    hrow("", button("Test sound", lambda: launch(["paplay", "/usr/share/sounds/alsa/Front_Center.wav"])),
+                         button("Advanced (pavucontrol)", lambda: launch(["pavucontrol"])))):
+            b.pack_start(row, False, False, 0)
+        return b
+    @staticmethod
+    def devices(kind):
+        rc, out, _ = sh(["pactl", "list", kind + "s"]); res = []; name = None
+        for l in out.splitlines():
+            l = l.strip()
+            if l.startswith("Name:"): name = l[5:].strip()
+            elif l.startswith("Description:") and name: res.append((name, l[12:].strip())); name = None
+        return [r for r in res if not r[0].endswith(".monitor")] if kind == "source" else res
+    @staticmethod
+    def vol(kind):
+        rc, out, _ = sh(["pactl", "get-%s-volume" % kind, "@DEFAULT_%s@" % kind.upper()]); m = re.search(r"(\d+)%", out)
+        return int(m.group(1)) if m else None
+    @staticmethod
+    def muted(kind):
+        rc, out, _ = sh(["pactl", "get-%s-mute" % kind, "@DEFAULT_%s@" % kind.upper()]); return "yes" in out
+    def refresh(s):
+        s.upd = True
+        try:
+            rc, out, err = sh(["pactl", "info"])
+            s.note.set_text("" if rc == 0 else "Sound server chal nahi raha (pipewire). " + err)
+            for kind, combo, vol, mute, attr in (("sink", s.out_c, s.out_v, s.out_m, "out_names"), ("source", s.in_c, s.in_v, s.in_m, "in_names")):
+                combo.remove_all(); devs = s.devices(kind); setattr(s, attr, [d[0] for d in devs])
+                for d in devs: combo.append_text(d[1])
+                rc, dflt, _ = sh(["pactl", "get-default-" + kind])
+                if dflt in [d[0] for d in devs]: combo.set_active([d[0] for d in devs].index(dflt))
+                v = s.vol(kind); vol.set_value(v if v is not None else 0); mute.set_quiet(s.muted(kind))
+        finally: s.upd = False
+
+# ---------------------------------------------------------------- Power
+class PowerPage(Page):
+    OPTS = [("Kabhi nahi", 0), ("5 minute", 5), ("10 minute", 10), ("15 minute", 15), ("30 minute", 30), ("60 minute", 60)]
+    def build(s):
+        b = page_box("Power", "Screen band hone ka time aur power buttons.")
+        s.c = make_combo([o[0] for o in s.OPTS], 0)
+        b.pack_start(hrow("Screen band ho", s.c, button("Apply", s.apply)), False, False, 0)
+        b.pack_start(hrow("", button("Restart", lambda: confirm("Restart karein?") and sh(["systemctl", "reboot"])),
+                          button("Shutdown", lambda: confirm("Shutdown karein?") and sh(["systemctl", "poweroff"])),
+                          button("Log out", lambda: confirm("Log out karein?") and sh(["xfce4-session-logout", "--logout"]))), False, False, 6)
+        b.pack_start(button("Power Manager (advanced)", lambda: launch(["xfce4-power-manager-settings"])), False, False, 0); return b
+    def apply(s):
+        mins = s.OPTS[s.c.get_active()][1]
+        if mins == 0: sh(["xset", "s", "off"]); sh(["xset", "-dpms"]); persist("power", "xset s off; xset -dpms")
+        else:
+            sec = str(mins * 60); sh(["xset", "s", "off"]); sh(["xset", "+dpms"]); sh(["xset", "dpms", "0", "0", sec])
+            persist("power", "xset s off; xset +dpms; xset dpms 0 0 %s" % sec)
+        msg("Set ho gaya.")
+
+# ---------------------------------------------------------------- Date & Time
+class DateTimePage(Page):
+    once = True
+    def build(s):
+        b = page_box("Date & Time")
+        s.now = lab(""); b.pack_start(s.now, False, False, 0)
+        s.ntp = make_switch(True, s.set_ntp); b.pack_start(hrow("Internet se time set karo (NTP)", s.ntp), False, False, 0)
+        rc, out, _ = sh(["timedatectl", "list-timezones"]); s.zones = out.splitlines() if rc == 0 else ["UTC"]
+        s.tz = make_combo(s.zones, 0); b.pack_start(hrow("Timezone", s.tz, button("Apply", s.set_tz)), False, False, 0)
+        s.man = Gtk.Entry(); s.man.set_placeholder_text("YYYY-MM-DD HH:MM:SS")
+        b.pack_start(hrow("Time haath se", s.man, button("Set", s.set_time)), False, False, 0); return b
+    def refresh(s):
+        rc, tz, _ = sh(["timedatectl", "show", "-p", "Timezone", "--value"])
+        if tz in s.zones: s.tz.set_active(s.zones.index(tz))
+        rc, ntp, _ = sh(["timedatectl", "show", "-p", "NTP", "--value"]); s.ntp.set_quiet(ntp == "yes")
+        rc, now, _ = sh(["date", "+%A, %d %B %Y   %H:%M"]); s.now.set_text("Abhi: " + now)
+    def set_ntp(s, v):
+        rc, _, err = sh(["timedatectl", "set-ntp", "true" if v else "false"])
+        if rc: msg("Nahi hua: " + err, Gtk.MessageType.ERROR)
+    def set_tz(s):
+        rc, _, err = sh(["timedatectl", "set-timezone", s.tz.get_active_text()])
+        msg("Timezone set ho gaya." if rc == 0 else "Nahi hua: " + err); s.refresh()
+    def set_time(s):
+        rc, _, err = sh(["timedatectl", "set-time", s.man.get_text().strip()])
+        msg("Time set ho gaya." if rc == 0 else "Nahi hua (pehle NTP band karo): " + err); s.refresh()
+
+# ---------------------------------------------------------------- Keyboard
+LAYOUTS = [("us", "English (US)"), ("gb", "English (UK)"), ("pk", "Urdu (Pakistan)"), ("in", "Hindi (India)"), ("ara", "Arabic")]
+class KeyboardPage(Page):
+    def build(s):
+        b = page_box("Keyboard", "Layout chuno. Dusri language chuno to Alt+Shift se badal sakte ho.")
+        s.a = make_combo([l[1] for l in LAYOUTS], 0); s.c = make_combo(["(koi nahi)"] + [l[1] for l in LAYOUTS], 0)
+        b.pack_start(hrow("Pehli language", s.a), False, False, 0); b.pack_start(hrow("Dusri language", s.c), False, False, 0)
+        b.pack_start(button("Apply", s.apply), False, False, 6)
+        b.pack_start(button("Keyboard speed / shortcuts (advanced)", lambda: launch(["xfce4-keyboard-settings"])), False, False, 0); return b
+    def apply(s):
+        a = LAYOUTS[s.a.get_active()][0]; ci = s.c.get_active(); c = LAYOUTS[ci - 1][0] if ci > 0 else None
+        lay = a + ("," + c if c and c != a else ""); opt = "grp:alt_shift_toggle" if "," in lay else ""
+        cmd = ["setxkbmap", "-layout", lay, "-option", opt] if opt else ["setxkbmap", "-layout", lay, "-option"]
+        rc, _, err = sh(cmd)
+        if rc: msg("Nahi hua: " + err, Gtk.MessageType.ERROR); return
+        persist("keyboard", " ".join(cmd)); sh(["localectl", "set-x11-keymap", lay, "", "", opt])
+        msg("Keyboard layout set: " + lay)
+
+# ---------------------------------------------------------------- Personalization
+class LookPage(Page):
+    DPIS = ["96", "108", "120", "144"]
+    def build(s):
+        b = page_box("Personalization")
+        s.dark = make_switch(False, s.set_dark); b.pack_start(hrow("Dark mode", s.dark), False, False, 0)
+        s.dpi = make_combo(s.DPIS, 0); b.pack_start(hrow("Text/UI size (DPI)", s.dpi, button("Apply", s.set_dpi)), False, False, 0)
+        s.wp = Gtk.FileChooserButton(title="Wallpaper chuno"); f = Gtk.FileFilter(); f.set_name("Images")
+        for p in ("*.jpg", "*.jpeg", "*.png", "*.webp", "*.JPG", "*.PNG"): f.add_pattern(p)
+        s.wp.add_filter(f); b.pack_start(hrow("Wallpaper", s.wp, button("Set", s.set_wp)), False, False, 0)
+        b.pack_start(hrow("", button("Desktop settings", lambda: launch(["xfdesktop-settings"])),
+                          button("Poori appearance settings", lambda: launch(["xfce4-appearance-settings"]))), False, False, 6); return b
+    def refresh(s):
+        rc, t, _ = sh(["xfconf-query", "-c", "xsettings", "-p", "/Net/ThemeName"]); s.dark.set_quiet("dark" in t.lower())
+        rc, d, _ = sh(["xfconf-query", "-c", "xsettings", "-p", "/Xft/DPI"])
+        if d in s.DPIS: s.dpi.set_active(s.DPIS.index(d))
+    def set_dark(s, v):
+        sh(["xfconf-query", "-c", "xsettings", "-p", "/Net/ThemeName", "-n", "-t", "string", "-s", "Adwaita-dark" if v else "Adwaita"])
+    def set_dpi(s): sh(["xfconf-query", "-c", "xsettings", "-p", "/Xft/DPI", "-n", "-t", "int", "-s", s.dpi.get_active_text()])
+    def set_wp(s):
+        path = s.wp.get_filename()
+        if not path: msg("Pehle image chuno."); return
+        rc, out, _ = sh(["xfconf-query", "-c", "xfce4-desktop", "-l"]); props = [p for p in out.splitlines() if p.endswith("/last-image")]
+        for p in props: sh(["xfconf-query", "-c", "xfce4-desktop", "-p", p, "-s", path])
+        if not props: launch(["xfdesktop-settings"]); msg("'Desktop settings' mein wallpaper chuno.")
+
+# ---------------------------------------------------------------- Storage
+class StoragePage(Page):
+    def build(s):
+        b = page_box("Storage", "Drives aur kitni jagah bachi hai.")
+        s.store, s.tv, sc = make_tree(["Drive", "Type", "Size", "Used", "Free", "Use%", "Mount"], 220); b.pack_start(sc, True, True, 0)
+        s.sizes = lab("", True); b.pack_start(s.sizes, False, False, 0)
+        b.pack_start(hrow("", button("Files (Admin)", lambda: launch(["lowos-files-admin"])), button("Disk manager (GParted)", lambda: launch(["pkexec", "gparted"])),
+                          button("Cache saaf karo", s.clean)), False, False, 6); return b
+    def refresh(s):
+        s.store.clear(); rc, out, _ = sh(["df", "-hT", "-x", "tmpfs", "-x", "devtmpfs", "-x", "squashfs", "-x", "overlay"])
+        for l in out.splitlines()[1:]:
+            p = l.split(None, 6)
+            if len(p) == 7: s.store.append(p)
+        s.sizes.set_text("Android/Wine ka size nikal raha hoon...")
+        def job():
+            r = []
+            for name, path in (("Android data", HOME + "/.local/share/waydroid/data"), ("Windows (Wine)", HOME + "/.wine")):
+                rc, o, _ = sh(["du", "-sh", path], timeout=60); r.append("%s: %s" % (name, o.split()[0] if rc == 0 and o else "-"))
+            return "   |   ".join(r)
+        bg(job, lambda t: s.sizes.set_text(str(t)))
+    def clean(s):
+        sh(["sh", "-c", "rm -rf ~/.cache/thumbnails"]); launch(["pkexec", "apt-get", "clean"]); msg("Cache saaf kar diya.")
+
+# ---------------------------------------------------------------- Windows (Wine)
+WINVER = [("Windows 11", "win11"), ("Windows 10", "win10"), ("Windows 7", "win7"), ("Windows XP", "winxp")]
+class WinePage(Page):
+    def build(s):
+        s.prefix = os.environ.get("WINEPREFIX", HOME + "/.wine")
+        b = page_box("Windows apps (Wine)", "Windows jaisi settings jo .exe apps ke liye kaam karti hain.")
+        s.info = lab("", True); b.pack_start(s.info, False, False, 0)
+        s.ver = make_combo([w[0] for w in WINVER], 1); s.apply_b = button("Apply", s.set_ver)
+        b.pack_start(hrow("Windows version (apps ko dikhao)", s.ver, s.apply_b), False, False, 0)
+        grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        items = [("Windows Settings (winecfg)", ["wine", "winecfg"]), ("Registry", ["wine", "regedit"]), ("Control Panel", ["wine", "control"]),
+                 ("Task Manager", ["wine", "taskmgr"]), ("File Explorer", ["wine", "explorer"]), ("Uninstall programs", ["wine", "uninstaller"]),
+                 ("Sab Windows apps band karo", ["wineboot", "-k"]), ("Winetricks (DLL/fonts)", ["winetricks", "--gui"]),
+                 ("C: drive folder", ["xdg-open", s.prefix + "/drive_c"])]
+        for i, (t, c) in enumerate(items): grid.attach(button(t, lambda c=c: launch(c)), i % 3, i // 3, 1, 1)
+        b.pack_start(grid, False, False, 6)
+        b.pack_start(hrow("", button(".exe / .msi chalao...", s.run_exe), button("Fonts + runtime (internet)", s.runtime)), False, False, 0); return b
+    def refresh(s):
+        reg = s.prefix + "/user.reg"
+        if not os.path.exists(reg):
+            s.info.set_text("Wine prefix abhi bana nahi - pehli .exe chalane par ban jayega.\nPrefix: " + s.prefix); s.apply_b.set_sensitive(False); return
+        s.apply_b.set_sensitive(True); ver = None; inside = False
+        for l in open(reg, errors="ignore"):
+            if l.startswith("["): inside = l.startswith("[Software\\\\Wine]")
+            elif inside and l.startswith('"Version"='): ver = l.split("=", 1)[1].strip().strip('"')
+        names = {w[1]: w[0] for w in WINVER}
+        s.info.set_text("Prefix: %s\nAbhi Windows version: %s" % (s.prefix, names.get(ver, ver or "default (Windows 10)")))
+        if ver in names: s.ver.set_active([w[1] for w in WINVER].index(ver))
+    def set_ver(s):
+        v = WINVER[s.ver.get_active()][1]
+        def job(): return sh(["wine", "reg", "add", "HKCU\\Software\\Wine", "/v", "Version", "/t", "REG_SZ", "/d", v, "/f"], timeout=90)
+        def done(r): msg("Windows version set ho gaya." if not isinstance(r, Exception) and r[0] == 0 else "Nahi hua: %s" % (r if isinstance(r, Exception) else r[2])); s.refresh()
+        bg(job, done)
+    def run_exe(s):
+        p = pick_file("Windows file chuno", ["*.exe", "*.msi"])
+        if p: launch(["lowos-run", p])
+    def runtime(s):
+        if confirm("Windows fonts aur Visual C++ runtime download honge (internet, kuch sau MB). Shuru karein?"):
+            term("winetricks -q corefonts vcrun2019; echo; echo Khatam.")
+
+# ---------------------------------------------------------------- Android
+SIZES = ["1280x720", "1024x576", "960x540", "854x480", "640x360"]
+class AndroidPage(Page):
+    once = True
+    def build(s):
+        b = page_box("Android (Mobile settings)", "Android ki apni settings, resolution (kam = zyada FPS), apps.")
+        s.cur = lab("", True); b.pack_start(s.cur, False, False, 0)
+        s.res = make_combo(SIZES, 0); b.pack_start(hrow("Screen resolution", s.res, button("Apply", s.set_res)), False, False, 0)
+        s.multi = make_switch(False, lambda v: s.setp("persist.waydroid.multi_windows", "true" if v else "false"))
+        s.susp = make_switch(False, lambda v: s.setp("persist.waydroid.suspend", "true" if v else "false"))
+        b.pack_start(hrow("Multi-window (game ke liye band rakho)", s.multi), False, False, 0)
+        b.pack_start(hrow("Idle pe Android suspend (RAM/CPU bachao)", s.susp), False, False, 0)
+        s.fw = Gtk.Entry(); s.fw.set_placeholder_text("com.app1,com.app2"); s.ft = Gtk.Entry(); s.ft.set_placeholder_text("com.app1,com.app2")
+        b.pack_start(hrow("Fake Wi-Fi (apps ko Wi-Fi dikhao)", s.fw, button("Set", lambda: s.setp("persist.waydroid.fake_wifi", s.fw.get_text().strip()))), False, False, 0)
+        b.pack_start(hrow("Fake touch (mouse apps)", s.ft, button("Set", lambda: s.setp("persist.waydroid.fake_touch", s.ft.get_text().strip()))), False, False, 0)
+        grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        items = [("Android Start (Game Mode)", lambda: launch(["lowos-game-windowed"])), ("Android Settings kholo", lambda: launch(["lowos-android-app", "com.android.settings"])),
+                 ("Android band karo", lambda: sh(["waydroid", "session", "stop"])), ("Android Setup / Play Store", lambda: term("lowos-android-setup")),
+                 ("Android Storage folder", lambda: launch(["xdg-open", HOME + "/.local/share/waydroid/data/media/0"])), ("ADB connect", lambda: term("lowos-adb-connect")),
+                 ("Keymap profiles folder", lambda: (os.makedirs(CONF + "/keymaps", exist_ok=True), launch(["xdg-open", CONF + "/keymaps"])))]
+        for i, (t, f) in enumerate(items): grid.attach(button(t, f), i % 3, i // 3, 1, 1)
+        b.pack_start(grid, False, False, 6)
+        b.pack_start(lab("Installed Android apps:"), False, False, 0)
+        s.store, s.tv, sc = make_tree(["App", "Package"], 150); b.pack_start(sc, True, True, 0)
+        b.pack_start(hrow("", button("Launch", s.launch_app), button("Uninstall", s.remove_app), button("List refresh (Android chalna chahiye)", s.refresh_apps)), False, False, 0); return b
+    def getp(s, n):
+        rc, out, _ = sh(["waydroid", "prop", "get", n], timeout=12); return out if rc == 0 else ""
+    def setp(s, n, v):
+        rc, _, err = sh(["waydroid", "prop", "set", n, v], timeout=20)
+        if rc: rc, _, err = sh(["pkexec", "waydroid", "prop", "set", n, v], timeout=40)
+        if rc: msg("Nahi hua (Android chal raha hai? Pehle Start karo):\n" + err, Gtk.MessageType.ERROR)
+        return rc == 0
+    def set_res(s):
+        w, h = s.res.get_active_text().split("x")
+        if s.setp("persist.waydroid.width", w) and s.setp("persist.waydroid.height", h): msg("Set ho gaya. Android band karke dobara start karo."); s.refresh()
+    def load_apps(s):
+        import json; s.store.clear()
+        try:
+            for a in json.load(open(HOME + "/.local/share/lowos/android-apps.json")): s.store.append([a["name"], a["pkg"]])
+        except Exception: pass
+    def refresh(s):
+        s.load_apps(); s.cur.set_text("Android ki settings padh raha hoon...")
+        def job(): return [s.getp(n) for n in ("persist.waydroid.width", "persist.waydroid.height", "persist.waydroid.multi_windows",
+                                              "persist.waydroid.suspend", "persist.waydroid.fake_wifi", "persist.waydroid.fake_touch")]
+        def done(v):
+            if isinstance(v, Exception): s.cur.set_text(str(v)); return
+            w, h, mw, sp, fw, ft = v
+            s.cur.set_text("Abhi resolution: %s" % (("%sx%s" % (w, h)) if w and h else "auto (Android band ho to padh nahi sakte)"))
+            if "%sx%s" % (w, h) in SIZES: s.res.set_active(SIZES.index("%sx%s" % (w, h)))
+            s.multi.set_quiet(mw == "true"); s.susp.set_quiet(sp == "true"); s.fw.set_text(fw); s.ft.set_text(ft)
+        bg(job, done)
+    def launch_app(s):
+        r = selected_row(s.tv)
+        if r: launch(["lowos-android-app", r[1]])
+    def remove_app(s):
+        r = selected_row(s.tv)
+        if r and confirm("%s uninstall karein?" % r[0]):
+            def job(): rc = sh(["waydroid", "app", "remove", r[1]], timeout=40); sh(["lowos-android-apps-cache"], 40); sh(["lowos-shortcuts", "--once"]); return rc
+            bg(job, lambda rc: (s.load_apps(), msg("Ho gaya." if rc[0] == 0 else "Nahi hua (Android chalao): " + rc[2])))
+    def refresh_apps(s):
+        bg(lambda: (sh(["lowos-android-apps-cache"], 40), sh(["lowos-shortcuts", "--once"])), lambda _r: s.load_apps())
+
+# ---------------------------------------------------------------- Game Mode
+GM_KEYS = [("cpu", "CPU performance mode + turbo"), ("gpu", "Intel GPU clock max lock"),
+           ("priority", "Game/Android/Wine ko CPU + disk priority"), ("dropcache", "Game start pe RAM cache saaf")]
+def gm_read():
+    d = {k: "1" for k, _ in GM_KEYS}
+    try:
+        for l in open(GM_CONF):
+            if "=" in l: k, v = l.strip().split("=", 1); d[k] = v
+    except OSError: pass
+    return d
+def gm_write(d):
+    os.makedirs(CONF, exist_ok=True); open(GM_CONF, "w").write("".join("%s=%s\n" % kv for kv in d.items()))
+
+class GameModePage(Page):
+    def build(s):
+        b = page_box("Game Mode", "Game Mode kaun si cheezein ek saath boost kare - tum chuno.")
+        s.d = gm_read()
+        for k, t in GM_KEYS:
+            b.pack_start(hrow(t, make_switch(s.d.get(k) != "0", lambda v, k=k: (s.d.__setitem__(k, "1" if v else "0"), gm_write(s.d)))), False, False, 0)
+        s.mit = make_switch(False, s.set_mit); b.pack_start(hrow("CPU security patches band (mitigations=off)", s.mit), False, False, 0)
+        b.pack_start(lab("mitigations=off se purani CPU 5-20% tez chalti hai par security kam hoti hai. Restart ke baad lagta hai."), False, False, 0)
+        b.pack_start(lab("Hotkeys (game ke andar): F12 = keymap editor, F10 = mapping on/off, F9 = game se bahar."), False, False, 6)
+        b.pack_start(hrow("", button("Game Mode (Android) start", lambda: launch(["lowos-game-windowed"])), button("Windows game (.exe) Game Mode mein", s.win_game)), False, False, 0); return b
+    def refresh(s):
+        try: s.mit.set_quiet("mitigations=off" in open("/proc/cmdline").read())
+        except OSError: pass
+    def set_mit(s, off):
+        line = 'GRUB_CMDLINE_LINUX_DEFAULT="quiet %snowatchdog"' % ("mitigations=off " if off else "")
+        script = "printf '%%s\\n%%s\\n' '%s' 'GRUB_DISABLE_OS_PROBER=false' > /etc/default/grub.d/lowos.cfg && update-grub" % line
+        rc, _, err = sh(["pkexec", "sh", "-c", script], timeout=120)
+        msg("Ho gaya. Restart ke baad lagega." if rc == 0 else "Nahi hua: " + err, Gtk.MessageType.INFO if rc == 0 else Gtk.MessageType.ERROR)
+    def win_game(s):
+        p = pick_file("Windows game chuno", ["*.exe"])
+        if p: launch(["lowos-wine-game", p])
+
+# ---------------------------------------------------------------- Updates
+class UpdatesPage(Page):
+    def build(s):
+        b = page_box("Updates & Install", "OS ke automatic updates band hain. Tum jab chaho tab update karo.")
+        b.pack_start(button("Manual system update (internet chahiye)", lambda: term("sudo sh -c 'apt-get update && apt-get full-upgrade'")), False, False, 0)
+        b.pack_start(button("Feature pack (.lowpkg) install karo...", s.pkg), False, False, 0)
+        b.pack_start(button(".deb file install karo...", s.deb), False, False, 0)
+        b.pack_start(button("Android app (.apk) install karo...", s.apk), False, False, 0); return b
+    def pkg(s):
+        p = pick_file(".lowpkg chuno", ["*.lowpkg"])
+        if p: launch(["lowos-pkg-install", p])
+    def deb(s):
+        p = pick_file(".deb chuno", ["*.deb"])
+        if p: launch(["lowos-deb-install", p])
+    def apk(s):
+        p = pick_file(".apk chuno", ["*.apk"])
+        if p: launch(["lowos-android-install", p])
+
+# ---------------------------------------------------------------- About
+class AboutPage(Page):
+    def build(s):
+        b = page_box("About"); s.t = lab("", True); b.pack_start(s.t, False, False, 0)
+        s.hn = Gtk.Entry(); b.pack_start(hrow("PC ka naam", s.hn, button("Badlo", s.rename)), False, False, 6); return b
+    def refresh(s):
+        s.t.set_text("Ginti ho rahi hai...")
+        def job():
+            L = ["LowOS 0.1 (Debian 12 base)"]
+            rc, o, _ = sh(["lscpu"]); m = re.search(r"Model name:\s*(.+)", o); L.append("CPU: " + (m.group(1).strip() if m else "?"))
+            try: mem = int(re.search(r"MemTotal:\s+(\d+)", open("/proc/meminfo").read()).group(1)) / 1048576; L.append("RAM: %.1f GB" % mem)
+            except Exception: pass
+            rc, o, _ = sh(["sh", "-c", "lspci | grep -iE 'vga|3d|display' | head -2"]); L.append("Graphics: " + (o.replace("\n", " | ") or "?"))
+            L.append("Kernel: " + sh(["uname", "-r"])[1]); L.append("Hostname: " + sh(["hostname"])[1])
+            rc, o, _ = sh(["sensors"]); m = re.search(r"(Package id 0|Core 0|temp1):\s+\+?([\d.]+)", o)
+            if m: L.append("CPU temperature: %s°C" % m.group(2))
+            return "\n".join(L), sh(["hostname"])[1]
+        def done(r):
+            if isinstance(r, Exception): s.t.set_text(str(r)); return
+            s.t.set_text(r[0]); s.hn.set_text(r[1])
+        bg(job, done)
+    def rename(s):
+        n = s.hn.get_text().strip()
+        if n:
+            rc, _, err = sh(["hostnamectl", "set-hostname", n]); msg("Naam badal gaya." if rc == 0 else "Nahi hua: " + err)
+
+# ---------------------------------------------------------------- Window
+PAGES = [("wifi", "Wi-Fi & Network", WifiPage), ("display", "Display", DisplayPage), ("sound", "Sound", SoundPage), ("power", "Power", PowerPage),
+         ("datetime", "Date & Time", DateTimePage), ("keyboard", "Keyboard", KeyboardPage), ("look", "Personalization", LookPage),
+         ("storage", "Storage", StoragePage), ("wine", "Windows apps (Wine)", WinePage), ("android", "Android (Mobile)", AndroidPage),
+         ("gamemode", "Game Mode", GameModePage), ("updates", "Updates & Install", UpdatesPage), ("about", "About", AboutPage)]
+
+class App(Gtk.Window):
+    def __init__(s, start):
+        global WIN
+        super().__init__(title="LowOS Settings"); WIN = s; s.set_default_size(1000, 680); s.set_position(Gtk.WindowPosition.CENTER)
+        s.connect("destroy", Gtk.main_quit)
+        box = Gtk.Box(); s.add(box); s.stack = Gtk.Stack(); s.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        side = Gtk.StackSidebar(); side.set_stack(s.stack); side.set_size_request(210, -1)
+        box.pack_start(side, False, False, 0); box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0); box.pack_start(s.stack, True, True, 0)
+        s.pages = {}
+        for name, title, cls in PAGES:
+            p = cls(); s.pages[name] = p; sc = Gtk.ScrolledWindow(); sc.add(p.widget); s.stack.add_titled(sc, name, title)
+        s.stack.connect("notify::visible-child-name", s.on_page)
+        s.show_all()
+        s.stack.set_visible_child_name(start if start in s.pages else "wifi"); s.on_page()
+    def on_page(s, *_):
+        p = s.pages.get(s.stack.get_visible_child_name())
+        if p and not (p.once and p.loaded): p.loaded = True; p.refresh()
+
+if __name__ == "__main__":
+    App(sys.argv[1] if len(sys.argv) > 1 else "wifi"); Gtk.main()

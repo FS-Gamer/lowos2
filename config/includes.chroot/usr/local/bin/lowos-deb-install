@@ -1,0 +1,8 @@
+#!/bin/bash
+F=$(readlink -f "$1")
+zenity --question --width=380 --text="Install karein?\n$(basename "$F")" || exit 0
+LOG=$(mktemp)
+if pkexec sh -c 'apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y "$1"' sh "$F" >"$LOG" 2>&1; then
+  notify-send "LowOS" "Install ho gaya"; lowos-shortcuts --once
+else zenity --text-info --title="Install fail" --width=600 --height=400 --filename="$LOG"; fi
+rm -f "$LOG"

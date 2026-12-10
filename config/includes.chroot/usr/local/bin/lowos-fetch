@@ -1,0 +1,26 @@
+#!/bin/bash
+# lowos-fetch URL OUT   -> resumable download. Internet chala jaye to wait karta hai aur wahin se shuru karta hai.
+URL="$1"; OUT="$2"
+[ -n "$URL" ] && [ -n "$OUT" ] || { echo "Usage: lowos-fetch URL OUT"; exit 2; }
+mkdir -p "$(dirname "$OUT")"
+net_ok() {
+  for u in ${LOWOS_NET_CHECK:-https://deb.debian.org https://www.google.com/generate_204}; do
+    curl -fsI --max-time 8 "$u" >/dev/null 2>&1 && return 0
+  done; return 1
+}
+remote_size() { curl -sIL --max-time 30 "$URL" | tr -d '\r' | awk 'tolower($1)=="content-length:"{s=$2} END{print s}'; }
+fails=0
+while true; do
+  rs=$(remote_size); ls_=$(stat -c %s "$OUT" 2>/dev/null || echo 0)
+  [ -n "$rs" ] && [ "$rs" -gt 0 ] 2>/dev/null && [ "$ls_" = "$rs" ] && exit 0          # pehle se poori hai
+  curl -fL -C - --connect-timeout 15 --retry 5 --retry-delay 3 --retry-all-errors -o "$OUT" "$URL"; rc=$?
+  [ $rc -eq 0 ] && exit 0
+  if [ $rc -eq 33 ]; then echo "Server resume support nahi karta - shuru se download..."; rm -f "$OUT"; continue; fi
+  if net_ok; then
+    fails=$((fails+1)); [ $fails -ge 4 ] && { echo "Download fail (curl code $rc) - server ka masla lagta hai."; exit $rc; }
+    sleep 5
+  else
+    echo "Internet nahi hai - wait kar raha hoon, aate hi wahin se shuru hoga..."
+    until net_ok; do sleep 8; done; fails=0
+  fi
+done

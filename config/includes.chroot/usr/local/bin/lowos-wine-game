@@ -1,0 +1,8 @@
+#!/bin/bash
+# Windows game/app Game Mode mein:  lowos-wine-game game.exe
+[ -f "$1" ] || { echo "Usage: lowos-wine-game <file.exe>"; exit 1; }
+sudo /usr/local/sbin/lowos-gamemode-root on
+( sleep 10; sudo /usr/local/sbin/lowos-gamemode-root boost ) &
+cd "$(dirname "$1")"
+WINEDEBUG=-all mesa_glthread=true vblank_mode=0 wine "$1"
+sudo /usr/local/sbin/lowos-gamemode-root off

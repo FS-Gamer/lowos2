@@ -1,0 +1,15 @@
+#!/bin/bash
+# .lowpkg par double-click => ye chalta hai
+F="$1"
+[ -f "$F" ] || { zenity --error --text="File nahi mili"; exit 1; }
+INFO=$(tar -xzOf "$F" manifest.json 2>/dev/null | jq -r '"Naam: \(.name)\nVersion: \(.version)\n\(.description)"' 2>/dev/null)
+[ -n "$INFO" ] || { zenity --error --text="Ye valid LowOS feature pack nahi hai (manifest.json missing)."; exit 1; }
+zenity --question --width=420 --title="LowOS Feature Install" \
+  --text="$INFO\n\n⚠ Ye pack admin (root) access se chalega. Sirf wahi install karo jo tumne khud/bharosemand source se liya ho.\n\nInstall karein?" || exit 0
+LOG=$(mktemp)
+if pkexec /usr/local/sbin/lowos-pkg-root "$F" >"$LOG" 2>&1; then
+  zenity --info --width=380 --text="Install ho gaya ✅\n\nZaroorat ho to restart karo."
+else
+  zenity --text-info --title="Install fail" --width=600 --height=400 --filename="$LOG"
+fi
+rm -f "$LOG"

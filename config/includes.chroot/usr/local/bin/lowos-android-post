@@ -1,0 +1,17 @@
+#!/bin/bash
+# cage ke andar (setup): Android start, ARM translation (internet gaya to wait + dobara), Android ID
+rm -f /tmp/lowos-houdini-ok
+waydroid session start &
+for i in $(seq 1 60); do waydroid status 2>/dev/null | grep -q RUNNING && break; sleep 1; done
+sleep 5
+if [ -d /opt/waydroid_script ]; then
+  for try in 1 2 3 4 5 6; do
+    until curl -fsI --max-time 8 https://github.com >/dev/null 2>&1; do echo "Internet nahi hai, wait..."; sleep 8; done
+    echo ">> ARM translation (libhoudini) - koshish $try/6"
+    if (cd /opt/waydroid_script && sudo venv/bin/python main.py install libhoudini); then touch /tmp/lowos-houdini-ok; break; fi
+    sleep 5
+  done
+fi
+lowos-android-id
+sleep 3
+waydroid session stop

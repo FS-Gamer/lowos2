@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Android apps ki list save karta hai (shortcuts ke liye). Waydroid session chalna chahiye."""
+import subprocess, json, os
+OUT = os.path.expanduser("~/.local/share/lowos/android-apps.json")
+try: out = subprocess.run(["waydroid", "app", "list"], capture_output=True, text=True, timeout=25).stdout
+except Exception: raise SystemExit
+apps, cur = [], {}
+for line in out.splitlines():
+    s = line.strip()
+    if s.startswith("Name:"):
+        if cur.get("pkg"): apps.append(cur)
+        cur = {"name": s.split(":", 1)[1].strip()}
+    elif s.startswith("packageName:"): cur["pkg"] = s.split(":", 1)[1].strip()
+if cur.get("pkg"): apps.append(cur)
+def keep(a):
+    p = a["pkg"]
+    if p == "com.android.vending": return True
+    return not (p.startswith("com.android.") or p.startswith("org.lineageos.") or p.startswith("com.google.android.gms") or p.startswith("com.google.android.gsf"))
+apps = [a for a in apps if keep(a)]
+if apps:
+    os.makedirs(os.path.dirname(OUT), exist_ok=True); json.dump(apps, open(OUT, "w"))

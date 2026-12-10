@@ -1,0 +1,21 @@
+#!/bin/bash
+# APK install. Android chal raha ho to seedha, warna headless cage mein session start karke.
+APK="$1"
+[ -f /var/lib/waydroid/waydroid.cfg ] || { zenity --error --text="Pehle 'Android Setup' chalao (menu mein)."; exit 1; }
+( while :; do echo; sleep 1; done ) | zenity --progress --pulsate --no-cancel --auto-close --text="Android mein install ho raha hai (pehli baar 1-2 min lag sakte hain)..." &
+ZP=$!
+if waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
+  waydroid app install "$APK"; RC=$?
+  lowos-android-apps-cache
+else
+  WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 cage -- sh -c '
+    waydroid session start &
+    for i in $(seq 1 120); do waydroid status 2>/dev/null | grep -q "Session:.*RUNNING" && break; sleep 1; done
+    sleep 8
+    waydroid app install "'"$APK"'"; echo $? > /tmp/lowos-apk-rc
+    sleep 3; lowos-android-apps-cache
+    waydroid session stop' ; RC=$(cat /tmp/lowos-apk-rc 2>/dev/null || echo 1)
+fi
+kill $ZP 2>/dev/null; pkill -P $ZP 2>/dev/null
+lowos-shortcuts --once
+if [ "$RC" = 0 ]; then notify-send "LowOS" "APK install ho gayi, shortcut desktop pe aa gaya"; else zenity --error --text="APK install fail hui."; fi

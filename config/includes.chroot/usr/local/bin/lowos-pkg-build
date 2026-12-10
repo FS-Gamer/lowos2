@@ -1,0 +1,4 @@
+#!/bin/bash
+# Use: lowos-pkg-build <folder> <output.lowpkg>   (folder mein manifest.json + install.sh hona chahiye)
+[ -f "$1/manifest.json" ] && [ -f "$1/install.sh" ] || { echo "folder mein manifest.json aur install.sh chahiye"; exit 1; }
+tar -czf "$2" -C "$1" . && echo "Bana: $2"

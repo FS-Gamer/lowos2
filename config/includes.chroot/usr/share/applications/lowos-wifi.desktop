@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Wi-Fi
+Comment=Wi-Fi se connect karo
+Exec=lowos-wifi
+Icon=network-wireless
+Type=Application
+Categories=Settings;Network;

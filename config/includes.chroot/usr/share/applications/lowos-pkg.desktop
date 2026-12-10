@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=LowOS Feature Installer
+Exec=lowos-pkg-install %f
+Icon=system-software-install
+Type=Application
+NoDisplay=true
+MimeType=application/x-lowos-package;

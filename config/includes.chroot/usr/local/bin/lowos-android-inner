@@ -1,0 +1,11 @@
+#!/bin/sh
+waydroid session start &
+SP=$!
+i=0
+while [ $i -lt 40 ]; do
+  waydroid status 2>/dev/null | grep -q "RUNNING" && break
+  i=$((i+1)); sleep 1
+done
+waydroid show-full-ui
+[ -n "${LOWOS_APP:-}" ] && { sleep 2; waydroid app launch "$LOWOS_APP"; }
+wait $SP

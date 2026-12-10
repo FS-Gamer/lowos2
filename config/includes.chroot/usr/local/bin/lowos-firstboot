@@ -1,0 +1,7 @@
+#!/bin/sh
+[ -d /run/live ] && exit 0            # live USB pe nahi, sirf installed system pe
+FLAG="$HOME/.config/lowos-android-done"
+[ -f "$FLAG" ] && exit 0
+if zenity --question --width=380 --text="Android (Play Store) ka ek-baar setup karein?\nInternet on hona chahiye." 2>/dev/null; then
+  exec xfce4-terminal --hold -e lowos-android-setup
+fi

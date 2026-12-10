@@ -1,0 +1,4 @@
+#!/bin/bash
+# Desktop (XFCE) ke andar se Game Mode: window ko fullscreen kar deta hai
+( sleep 6; wmctrl -r :ACTIVE: -b add,fullscreen ) &
+exec /usr/local/bin/lowos-game "$@"

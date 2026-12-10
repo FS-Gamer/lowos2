@@ -1,0 +1,39 @@
+#!/bin/bash
+# Game mode: on | off | boost.  Settings > Game Mode ke switches ~/.config/lowos/gamemode.conf se aate hain.
+CPU=/sys/devices/system/cpu; GPU=/sys/class/drm/card0; S=/run/lowos-gm
+CONF="$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/.config/lowos/gamemode.conf"
+opt() { ! grep -qs "^$1=0" "$CONF"; }
+w() { [ -w "$1" ] && echo "$2" > "$1" 2>/dev/null; }
+case "$1" in
+ on)
+  mkdir -p $S
+  cat $CPU/cpu0/cpufreq/scaling_governor > $S/gov 2>/dev/null
+  cat $CPU/cpu0/power/energy_perf_bias   > $S/epb 2>/dev/null
+  cat $GPU/gt_min_freq_mhz               > $S/gpumin 2>/dev/null
+  if opt cpu; then
+    for f in $CPU/cpu*/cpufreq/scaling_governor; do w "$f" performance; done
+    for f in $CPU/cpu*/power/energy_perf_bias;   do w "$f" 0; done
+    w $CPU/intel_pstate/no_turbo 0
+  fi
+  if opt gpu; then
+    [ -r $GPU/gt_RP0_freq_mhz ] && w $GPU/gt_max_freq_mhz "$(cat $GPU/gt_RP0_freq_mhz)"
+    [ -r $GPU/gt_max_freq_mhz ] && w $GPU/gt_min_freq_mhz "$(cat $GPU/gt_max_freq_mhz)"
+  fi
+  sysctl -qw vm.swappiness=10 vm.vfs_cache_pressure=50 kernel.nmi_watchdog=0
+  if opt dropcache; then sync; echo 3 > /proc/sys/vm/drop_caches; fi
+  ;;
+ off)
+  for f in $CPU/cpu*/cpufreq/scaling_governor; do w "$f" "$(cat $S/gov 2>/dev/null || echo powersave)"; done
+  for f in $CPU/cpu*/power/energy_perf_bias;   do w "$f" "$(cat $S/epb 2>/dev/null || echo 6)"; done
+  [ -f $S/gpumin ] && w $GPU/gt_min_freq_mhz "$(cat $S/gpumin)"
+  sysctl -qw vm.swappiness=60
+  ;;
+ boost)
+  opt priority || exit 0
+  for pid in $(pgrep -f 'cage|waydroid|surfaceflinger|system_server|com\.dts\.|com\.pubg\.|wineserver|\.exe'); do
+    renice -n -8 -p "$pid" >/dev/null 2>&1
+    ionice -c2 -n0 -p "$pid" 2>/dev/null
+  done
+  ;;
+esac
+exit 0

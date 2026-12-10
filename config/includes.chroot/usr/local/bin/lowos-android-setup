@@ -1,0 +1,33 @@
+#!/bin/bash
+# Android ka one-time setup. Internet jaye to khud wait karta hai; band karke dobara chalao to wahin se shuru.
+CFG="$HOME/.config/lowos"; mkdir -p "$CFG"; ST="$CFG/android-setup.state"; touch "$ST"
+has() { grep -qx "$1" "$ST"; }; mark() { echo "$1" >> "$ST"; }
+IMG=/etc/waydroid-extra/images
+echo "=== LowOS Android Setup ==="
+echo "Internet chala gaya to ye khud wait karega aur aate hi wahin se shuru hoga."
+if ! has images; then
+  if [ -f $IMG/system.img ] && [ -f $IMG/vendor.img ]; then echo ">> ISO ki Play Store image mil gayi"
+  else
+    echo ">> Android images download ho rahi hain (~1GB, resume hoti hai)"
+    D=/var/tmp/lowos-android; sudo mkdir -p "$D"; sudo chown "$USER" "$D"
+    for item in "system|https://ota.waydro.id/system/lineage/waydroid_x86_64/GAPPS.json" "vendor|https://ota.waydro.id/vendor/waydroid_x86_64/MAINLINE.json"; do
+      n=${item%%|*}; j=${item#*|}
+      until URL=$(curl -fsSL --max-time 30 "$j" | jq -r '.response | sort_by(.datetime) | last | .url') && [ -n "$URL" ] && [ "$URL" != null ]; do echo "Link nahi mila, 10s baad dobara..."; sleep 10; done
+      lowos-fetch "$URL" "$D/$n.zip" || exit 1
+      unzip -tq "$D/$n.zip" >/dev/null 2>&1 || { echo "File kharab thi, dobara..."; rm -f "$D/$n.zip"; lowos-fetch "$URL" "$D/$n.zip" || exit 1; }
+    done
+    sudo mkdir -p $IMG; sudo unzip -o "$D/system.zip" -d $IMG && sudo unzip -o "$D/vendor.zip" -d $IMG && rm -f "$D"/*.zip || exit 1
+  fi
+  mark images
+fi
+if ! has init; then
+  sudo waydroid init -i $IMG -f && sudo systemctl enable --now waydroid-container && mark init || { echo "Android init fail"; exit 1; }
+fi
+if ! has houdini; then cage -- /usr/local/bin/lowos-android-post; [ -f /tmp/lowos-houdini-ok ] && mark houdini; fi
+echo
+if has images && has init && has houdini; then
+  touch "$HOME/.config/lowos-android-done"; echo "Setup poora ho gaya. Ab 'Game Mode (Android)' kholo."
+else
+  echo "Kuch hissa adhoora raha (internet?). Dobara 'Android Setup' chalao - wahin se shuru hoga."
+fi
+read -p "Enter dabao..." _

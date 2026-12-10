@@ -1,0 +1,7 @@
+#!/bin/bash
+# Desktop shortcut se Android app kholo
+PKG="$1"
+if pgrep -x cage >/dev/null && waydroid status 2>/dev/null | grep -q RUNNING; then
+  exec waydroid app launch "$PKG"
+fi
+exec /usr/local/bin/lowos-game-windowed "$PKG"

@@ -1,0 +1,3 @@
+#!/bin/bash
+# File manager root access ke saath (password puchega). Poora system, sab disks, Android data.
+exec pkexec env DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" dbus-launch --exit-with-session thunar "${1:-/}"

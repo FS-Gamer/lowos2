@@ -1,0 +1,4 @@
+// Admin group ke liye disks mount/eject bina password (internal drives bhi)
+polkit.addRule(function(action, subject) {
+  if (action.id.indexOf("org.freedesktop.udisks2.") == 0 && subject.isInGroup("sudo")) return polkit.Result.YES;
+});

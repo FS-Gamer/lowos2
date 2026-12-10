@@ -1,0 +1,11 @@
+#!/bin/bash
+# Game Mode. Optional: lowos-game <android.package>
+sudo /usr/local/sbin/lowos-gamemode-root on
+sudo -b /usr/local/bin/lowos-keymap --user "$(id -un)" --display "${DISPLAY:-}" --xauth "${XAUTHORITY:-$HOME/.Xauthority}" >/tmp/lowos-keymap.log 2>&1
+( sleep 15; while pgrep -x cage >/dev/null; do sudo /usr/local/sbin/lowos-gamemode-root boost; sleep 20; done ) &
+( sleep 45; while pgrep -x cage >/dev/null; do lowos-android-apps-cache; sleep 60; done; lowos-android-apps-cache ) &
+export mesa_glthread=true vblank_mode=0
+LOWOS_APP="${1:-}" cage -- /usr/local/bin/lowos-android-inner
+waydroid session stop 2>/dev/null
+sudo /usr/bin/pkill -f lowos-keymap 2>/dev/null
+sudo /usr/local/sbin/lowos-gamemode-root off

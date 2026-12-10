@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=LowOS First Boot
+Exec=lowos-firstboot
+Type=Application

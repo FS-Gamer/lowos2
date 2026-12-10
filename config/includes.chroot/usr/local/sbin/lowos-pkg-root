@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+F="$1"
+# path traversal check
+if tar -tzf "$F" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then echo "Unsafe paths in package"; exit 1; fi
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+tar -xzf "$F" -C "$T" --no-same-owner
+[ -f "$T/manifest.json" ] && [ -f "$T/install.sh" ] || { echo "manifest.json/install.sh missing"; exit 1; }
+NAME=$(jq -r .name "$T/manifest.json"); VER=$(jq -r .version "$T/manifest.json")
+echo "== Installing $NAME $VER =="
+cd "$T"; PKG_DIR="$T" bash ./install.sh
+mkdir -p /var/lib/lowos/packages
+echo "$VER $(date -Is)" > "/var/lib/lowos/packages/$(echo "$NAME" | tr -c 'A-Za-z0-9._-' '_')"
+echo "== Done =="

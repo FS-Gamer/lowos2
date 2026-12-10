@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""LowOS Keymapper v2 (per-app profiles, BlueStacks/MSI style).
+Root se chalta hai.  F10 = mapping ON/OFF, F12 = keymap editor, F9 = game se bahar."""
+import sys, os, re, json, time, select, subprocess, threading, argparse, pwd
+from evdev import InputDevice, UInput, AbsInfo, ecodes as e, list_devices
+
+MAXV = 32767; VNAME = "LowOS Virtual Touch"
+
+class Touch:
+    def __init__(s):
+        a = lambda hi: AbsInfo(0, 0, hi, 0, 0, 0)
+        cap = {e.EV_KEY: [e.BTN_TOUCH],
+               e.EV_ABS: [(e.ABS_X, a(MAXV)), (e.ABS_Y, a(MAXV)), (e.ABS_MT_SLOT, a(9)),
+                          (e.ABS_MT_TRACKING_ID, a(65535)), (e.ABS_MT_POSITION_X, a(MAXV)),
+                          (e.ABS_MT_POSITION_Y, a(MAXV))]}
+        try: s.ui = UInput(cap, name=VNAME, input_props=[e.INPUT_PROP_DIRECT])
+        except TypeError: s.ui = UInput(cap, name=VNAME)
+        s.slots = {}; s.tid = 1; s.lock = threading.RLock()
+    def _xy(s, x, y): return int(min(max(x, 0), 1) * MAXV), int(min(max(y, 0), 1) * MAXV)
+    def down(s, slot, x, y):
+        with s.lock:
+            px, py = s._xy(x, y); w = s.ui.write
+            w(e.EV_ABS, e.ABS_MT_SLOT, slot); w(e.EV_ABS, e.ABS_MT_TRACKING_ID, s.tid); s.tid = s.tid % 60000 + 1
+            w(e.EV_ABS, e.ABS_MT_POSITION_X, px); w(e.EV_ABS, e.ABS_MT_POSITION_Y, py)
+            if not s.slots: w(e.EV_KEY, e.BTN_TOUCH, 1)
+            w(e.EV_ABS, e.ABS_X, px); w(e.EV_ABS, e.ABS_Y, py)
+            s.slots[slot] = 1; s.ui.syn()
+    def move(s, slot, x, y):
+        with s.lock:
+            if slot not in s.slots: return
+            px, py = s._xy(x, y); w = s.ui.write
+            w(e.EV_ABS, e.ABS_MT_SLOT, slot); w(e.EV_ABS, e.ABS_MT_POSITION_X, px); w(e.EV_ABS, e.ABS_MT_POSITION_Y, py)
+            s.ui.syn()
+    def up(s, slot):
+        with s.lock:
+            if slot not in s.slots: return
+            w = s.ui.write; w(e.EV_ABS, e.ABS_MT_SLOT, slot); w(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
+            del s.slots[slot]
+            if not s.slots: w(e.EV_KEY, e.BTN_TOUCH, 0)
+            s.ui.syn()
+    def release_all(s):
+        for sl in list(s.slots): s.up(sl)
+
+def code(n): return getattr(e, n, None) if n else None
+
+class Profile:
+    def __init__(s, data):
+        s.joy = None; s.look = None; s.keys = {}; s.macros = {}; s.jdir = {}
+        for el in data.get("elements", []):
+            t = el.get("type")
+            if t == "wasd":
+                s.joy = el
+                k = el.get("keys", {})
+                for name, v in (("up", (0, -1)), ("down", (0, 1)), ("left", (-1, 0)), ("right", (1, 0))):
+                    c = code(k.get(name))
+                    if c: s.jdir[c] = v
+            elif t == "look": s.look = el
+            elif t == "key" and code(el.get("key")): s.keys[code(el["key"])] = (el["x"], el["y"])
+            elif t == "macro" and code(el.get("key")): s.macros[code(el["key"])] = el.get("script", "")
+
+class Mapper:
+    def __init__(s, user, display, xauth):
+        s.user = user; s.display = display; s.xauth = xauth
+        s.home = pwd.getpwnam(user).pw_dir; s.uid = pwd.getpwnam(user).pw_uid
+        s.t = Touch(); s.on = False; s.user_off = False
+        s.pkg = None; s.cur_pkg = None; s.prof = None; s.editor = None
+        s.jpressed = set(); s.cam = None; s.cam_t = 0; s.dx = s.dy = 0
+        s.free = list(range(2, 9)); s.held = {}; s.macro_busy = False; s.stop = False
+        s.devs = {}
+        for path in list_devices():
+            try: d = InputDevice(path)
+            except OSError: continue
+            if d.name == VNAME: continue
+            c = d.capabilities(); k = c.get(e.EV_KEY, []); r = c.get(e.EV_REL, [])
+            if (e.KEY_W in k and e.KEY_SPACE in k) or (e.REL_X in r and e.BTN_LEFT in k): s.devs[d.fd] = d
+        s.state("off")
+        threading.Thread(target=s.poll, daemon=True).start()
+    # --- helpers
+    def state(s, v):
+        try: open("/run/lowos-keymap.state", "w").write(v)
+        except OSError: pass
+    def userfile(s, pkg): return os.path.join(s.home, ".config/lowos/keymaps", pkg + ".json")
+    def sysfile(s, pkg): return "/etc/lowos/keymaps/%s.json" % pkg
+    def load(s, pkg):
+        for f in (s.userfile(pkg), s.sysfile(pkg)):
+            if os.path.exists(f):
+                try: return Profile(json.load(open(f)))
+                except Exception as ex: print("profile error", f, ex, flush=True)
+        return None
+    def poll(s):
+        fails = 0; seen = False
+        while not s.stop:
+            try:
+                out = subprocess.run(["waydroid", "shell", "--", "sh", "-c", "dumpsys window | grep mCurrentFocus"],
+                                     capture_output=True, text=True, timeout=8).stdout
+                m = re.search(r"u\d+\s+([\w.]+)/", out)
+                if m: s.cur_pkg = m.group(1); seen = True; fails = 0
+                else: fails += 1
+            except Exception: fails += 1
+            if not seen and fails >= 3: s.cur_pkg = "default"
+            time.sleep(3)
+    def apply(s):
+        s.set_on(s.prof is not None and not s.user_off)
+    def set_on(s, on):
+        if on == s.on: return
+        s.on = on
+        for d in s.devs.values():
+            try: d.grab() if on else d.ungrab()
+            except OSError: pass
+        if not on:
+            s.t.release_all(); s.cam = None; s.jpressed.clear(); s.held.clear(); s.free = list(range(2, 9))
+        s.state("on:%s" % s.pkg if on else "off")
+    # --- joystick / camera
+    def joy(s):
+        j = s.prof.joy
+        dx = sum(s.prof.jdir[k][0] for k in s.jpressed); dy = sum(s.prof.jdir[k][1] for k in s.jpressed)
+        if dx == 0 and dy == 0: s.t.up(0); return
+        n = (dx * dx + dy * dy) ** 0.5; r = j.get("radius", 0.09)
+        x = j["x"] + dx / n * r * 0.5625; y = j["y"] + dy / n * r
+        s.t.move(0, x, y) if 0 in s.t.slots else s.t.down(0, x, y)
+    def cam_apply(s):
+        L = s.prof.look
+        if not L or not (s.dx or s.dy): s.dx = s.dy = 0; return
+        c = (L["x"], L["y"]); rng = L.get("range", 0.2)
+        if s.cam is None: s.cam = list(c); s.t.down(1, *s.cam)
+        s.cam[0] += s.dx * L.get("sens_x", 0.0009); s.cam[1] += s.dy * L.get("sens_y", 0.0016); s.dx = s.dy = 0
+        if abs(s.cam[0] - c[0]) > rng or abs(s.cam[1] - c[1]) > rng:
+            s.t.up(1); s.cam = list(c); s.t.down(1, *s.cam)
+        else: s.t.move(1, *s.cam)
+        s.cam_t = time.time()
+    # --- macros: tap x y | hold x y sec | swipe x1 y1 x2 y2 [sec] | wait sec|NNNms
+    def run_macro(s, script):
+        if s.macro_busy: return
+        def th():
+            s.macro_busy = True; sl = 9
+            try:
+                for line in script.splitlines():
+                    p = line.split("#")[0].split()
+                    if not p or not s.on: continue
+                    c = p[0].lower()
+                    if c == "tap":
+                        s.t.down(sl, float(p[1]), float(p[2])); time.sleep(0.06); s.t.up(sl)
+                    elif c == "hold":
+                        s.t.down(sl, float(p[1]), float(p[2])); time.sleep(float(p[3])); s.t.up(sl)
+                    elif c == "swipe":
+                        x1, y1, x2, y2 = map(float, p[1:5]); d = float(p[5]) if len(p) > 5 else 0.25
+                        s.t.down(sl, x1, y1)
+                        for i in range(1, 11):
+                            time.sleep(d / 10); s.t.move(sl, x1 + (x2 - x1) * i / 10, y1 + (y2 - y1) * i / 10)
+                        s.t.up(sl)
+                    elif c == "wait":
+                        v = p[1]; time.sleep(float(v[:-2]) / 1000 if v.endswith("ms") else float(v))
+                    time.sleep(0.03)
+            except Exception as ex: print("macro error:", ex, flush=True)
+            finally: s.t.up(sl); s.macro_busy = False
+        threading.Thread(target=th, daemon=True).start()
+    # --- editor
+    def open_editor(s):
+        pkg = s.pkg or "default"
+        s.set_on(False)
+        shot = "/tmp/lowos-shot.png"
+        try: os.remove(shot)
+        except OSError: pass
+        try:
+            subprocess.run(["waydroid", "shell", "--", "screencap", "-p", "/sdcard/lowos-shot.png"], timeout=10, capture_output=True)
+            for src in (os.path.join(s.home, ".local/share/waydroid/data/media/0/lowos-shot.png"),
+                        "/var/lib/waydroid/data/media/0/lowos-shot.png"):
+                if os.path.exists(src): subprocess.run(["cp", src, shot], capture_output=True); break
+            os.chmod(shot, 0o644)
+        except Exception: pass
+        if not s.display: print("Editor ke liye X display chahiye (Game Mode session ya desktop se chalao)", flush=True); return
+        os.makedirs(os.path.dirname(s.userfile(pkg)), exist_ok=True)
+        subprocess.call(["chown", "-R", "%d" % s.uid, os.path.join(s.home, ".config/lowos")])
+        s.editor = subprocess.Popen(["runuser", "-u", s.user, "--", "env", "DISPLAY=" + s.display, "XAUTHORITY=" + s.xauth,
+            "lowos-keymap-editor", pkg, shot, s.userfile(pkg), s.sysfile(pkg)])
+    # --- events
+    def handle(s, ev):
+        if s.editor: return
+        if ev.type == e.EV_KEY:
+            if ev.value == 2: return
+            if ev.code == e.KEY_F10 and ev.value == 1: s.user_off = not s.user_off; s.apply(); return
+            if ev.code == e.KEY_F12 and ev.value == 1: s.open_editor(); return
+            if ev.code == e.KEY_F9 and ev.value == 1: subprocess.call(["pkill", "-x", "cage"]); return
+            if not s.on or not s.prof: return
+            if ev.code in s.prof.jdir and s.prof.joy:
+                (s.jpressed.add if ev.value else s.jpressed.discard)(ev.code); s.joy()
+            elif ev.code in s.prof.macros:
+                if ev.value == 1: s.run_macro(s.prof.macros[ev.code])
+            elif ev.code in s.prof.keys:
+                if ev.value == 1 and ev.code not in s.held and s.free:
+                    sl = s.free.pop(0); s.held[ev.code] = sl; s.t.down(sl, *s.prof.keys[ev.code])
+                elif ev.value == 0 and ev.code in s.held:
+                    sl = s.held.pop(ev.code); s.t.up(sl); s.free.insert(0, sl)
+        elif ev.type == e.EV_REL and s.on:
+            if ev.code == e.REL_X: s.dx += ev.value
+            elif ev.code == e.REL_Y: s.dy += ev.value
+        elif ev.type == e.EV_SYN and s.on: s.cam_apply()
+    def tick(s):
+        if s.editor:
+            if s.editor.poll() is not None:
+                s.editor = None; s.prof = s.load(s.pkg or "default"); s.apply()
+            return
+        if s.cur_pkg != s.pkg:
+            s.set_on(False); s.pkg = s.cur_pkg; s.prof = s.load(s.pkg) if s.pkg else None; s.apply()
+        if s.cam is not None and time.time() - s.cam_t > 0.12: s.t.up(1); s.cam = None
+    def run(s):
+        while True:
+            r, _, _ = select.select(list(s.devs), [], [], 0.05)
+            for fd in r:
+                try:
+                    for ev in s.devs[fd].read(): s.handle(ev)
+                except OSError: s.devs.pop(fd, None)
+            s.tick()
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--user", default=os.environ.get("SUDO_USER", "root"))
+    ap.add_argument("--display", default=os.environ.get("DISPLAY", ""))
+    ap.add_argument("--xauth", default=os.environ.get("XAUTHORITY", ""))
+    a = ap.parse_args()
+    m = Mapper(a.user, a.display, a.xauth)
+    try: m.run()
+    finally: m.stop = True; m.set_on(False)

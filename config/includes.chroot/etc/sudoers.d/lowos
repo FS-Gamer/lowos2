@@ -1,0 +1,3 @@
+# Game mode helpers bina password ke (sirf ye fixed scripts)
+%sudo ALL=(root) NOPASSWD: /usr/local/sbin/lowos-gamemode-root *, /usr/local/bin/lowos-keymap *, /usr/bin/pkill -f lowos-keymap
+%sudo ALL=(root) NOPASSWD: /usr/bin/waydroid shell *

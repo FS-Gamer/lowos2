@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Android Setup (Play Store / ARM support)
+Exec=xfce4-terminal --hold -e lowos-android-setup
+Icon=system-software-install
+Type=Application
+Categories=System;

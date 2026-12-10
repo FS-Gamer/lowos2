@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Windows Settings (winecfg)
+Exec=winecfg
+Icon=wine
+Type=Application
+Categories=System;

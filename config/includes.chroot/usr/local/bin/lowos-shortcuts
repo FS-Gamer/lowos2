@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Jo bhi app install ho (Wine, Android, .deb) uska shortcut Desktop pe laata hai.
+--once = ek baar sync; bina argument = background (har 6 sec)."""
+import os, sys, json, time, glob, subprocess, hashlib, re
+HOME = os.path.expanduser("~"); DESK = HOME + "/Desktop"; UAPPS = HOME + "/.local/share/applications"
+STATE = HOME + "/.cache/lowos/shortcuts.json"; ANDROID = HOME + "/.local/share/lowos/android-apps.json"
+ICONS = HOME + "/.local/share/waydroid/data/icons"; SYS = "/usr/share/applications"
+SKIP_PATH = ("Accessories", "Windows Media", "System Tools", "/wine/Wine", "Uninstall")
+
+def parse(path):
+    d = {}; inside = False
+    try:
+        for l in open(path, errors="ignore"):
+            l = l.strip()
+            if l.startswith("["): inside = (l == "[Desktop Entry]"); continue
+            if inside and "=" in l and not l.startswith("#"):
+                k, v = l.split("=", 1); d.setdefault(k, v)
+    except OSError: pass
+    return d
+def ok(d, path=""):
+    return d.get("Type") == "Application" and d.get("NoDisplay", "").lower() != "true" and d.get("Exec") and not any(x in path for x in SKIP_PATH)
+def load():
+    try: return json.load(open(STATE))
+    except Exception: return {}
+def candidates(st):
+    c = {}
+    for f in glob.glob(UAPPS + "/**/*.desktop", recursive=True):
+        b = os.path.basename(f)
+        if b.startswith(("lowos-", "waydroid.")) or b == "mimeinfo.cache": continue
+        d = parse(f)
+        if ok(d, f): c[b] = open(f, errors="ignore").read()
+    base = set(st.get("baseline", []))
+    for f in glob.glob(SYS + "/*.desktop"):
+        b = os.path.basename(f)
+        if b in base or b.startswith("lowos-"): continue
+        d = parse(f)
+        if ok(d, f) and not d.get("OnlyShowIn"): c[b] = open(f, errors="ignore").read()
+    try:
+        for a in json.load(open(ANDROID)):
+            ic = "%s/%s.png" % (ICONS, a["pkg"]); ic = ic if os.path.exists(ic) else "applications-games"
+            c["android-%s.desktop" % a["pkg"]] = "[Desktop Entry]\nType=Application\nName=%s\nExec=lowos-android-app %s\nIcon=%s\nCategories=Android;\n" % (a["name"], a["pkg"], ic)
+    except Exception: pass
+    return c
+def fix_waydroid_menu():
+    for f in glob.glob(UAPPS + "/waydroid.*.desktop"):
+        try:
+            t = open(f).read(); n = re.sub(r"^Exec=waydroid app launch (\S+)", r"Exec=lowos-android-app \1", t, flags=re.M)
+            if n != t: open(f, "w").write(n)
+        except OSError: pass
+def sync():
+    st = load(); os.makedirs(DESK, exist_ok=True); os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    if "baseline" not in st: st["baseline"] = [os.path.basename(f) for f in glob.glob(SYS + "/*.desktop")]
+    created = st.setdefault("created", {}); ignored = set(st.setdefault("ignored", []))
+    cand = candidates(st); fix_waydroid_menu()
+    for name, content in cand.items():
+        tgt = os.path.join(DESK, name)
+        if name in ignored: continue
+        if name in created and not os.path.exists(tgt): ignored.add(name); continue   # user ne khud delete kiya
+        body = content.rstrip("\n") + "\nX-LowOS-Synced=true\n" if "X-LowOS-Synced" not in content else content
+        if not os.path.exists(tgt) or open(tgt, errors="ignore").read() != body:
+            open(tgt, "w").write(body); os.chmod(tgt, 0o755)
+            sha = hashlib.sha256(open(tgt, "rb").read()).hexdigest()
+            subprocess.run(["gio", "set", "-t", "string", tgt, "metadata::xfce-exe-checksum", sha], capture_output=True)
+            subprocess.run(["gio", "set", tgt, "metadata::trusted", "true"], capture_output=True)
+        created[name] = 1
+    for name in list(created):                     # app uninstall => shortcut hatao
+        tgt = os.path.join(DESK, name)
+        if name not in cand and os.path.exists(tgt) and "X-LowOS-Synced=true" in open(tgt, errors="ignore").read(): os.remove(tgt)
+        if name not in cand: created.pop(name)
+    st["ignored"] = sorted(ignored); json.dump(st, open(STATE, "w"))
+if __name__ == "__main__":
+    if "--once" in sys.argv: sync()
+    else:
+        while True:
+            try: sync()
+            except Exception as ex: print("sync error", ex, flush=True)
+            time.sleep(6)

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Google Chrome (build.sh ne .deb pehle se download kiya)
+if [ -f /opt/lowos-cache/google-chrome.deb ]; then
+  if DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=10 install -y /opt/lowos-cache/google-chrome.deb; then
+    apt-get purge -y firefox-esr 2>/dev/null || true
+    update-alternatives --set x-www-browser /usr/bin/google-chrome-stable 2>/dev/null || true
+    update-alternatives --set gnome-www-browser /usr/bin/google-chrome-stable 2>/dev/null || true
+    cp /usr/share/applications/google-chrome.desktop /etc/skel/Desktop/ 2>/dev/null || true
+    chmod +x /etc/skel/Desktop/google-chrome.desktop 2>/dev/null || true
+  else echo "WARN: Chrome install fail - Firefox rakha"; fi
+else echo "NOTE: Chrome .deb nahi mila - Firefox rakha"; fi

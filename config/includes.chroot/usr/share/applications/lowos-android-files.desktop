@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Android Storage
+Exec=sh -c 'thunar "$HOME/.local/share/waydroid/data/media/0" || pkexec env DISPLAY="$DISPLAY" XAUTHORITY="$XAUTHORITY" thunar /var/lib/waydroid/data/media/0'
+Icon=folder
+Type=Application
+Categories=System;FileManager;
